@@ -73,7 +73,15 @@ _ASSET_CATALOG: tuple[AssetSpec, ...] = (
         decimals=7,
         status="ACTIVE",
     ),
-    # Fase 3: Ethereum (planificada)
+    # Fase 3: Ethereum Sepolia Testnet (activa en development/sandbox)
+    AssetSpec(
+        asset_id="ethereum:ETH:native",
+        network="ETHEREUM",
+        symbol="ETH",
+        issuer_or_contract=None,
+        decimals=18,
+        status="ACTIVE",
+    ),
     AssetSpec(
         asset_id="ethereum:RLUSD:erc20",
         network="ETHEREUM",
@@ -83,12 +91,12 @@ _ASSET_CATALOG: tuple[AssetSpec, ...] = (
         status="PLANNED",
     ),
     AssetSpec(
-        asset_id="ethereum:USDC:erc20",
+        asset_id="ethereum:USDC:contract",
         network="ETHEREUM",
         symbol="USDC",
         issuer_or_contract="ETHEREUM_USDC_CONTRACT",
         decimals=6,
-        status="PLANNED",
+        status="ACTIVE",
     ),
     # Fase 4: Solana Devnet (activa en development/sandbox)
     AssetSpec(

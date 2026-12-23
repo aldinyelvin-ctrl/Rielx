@@ -27,6 +27,7 @@ from enterprise_v1_api import (
     create_enterprise_v1_app,
 )
 from blockchain_adapter_contract import BlockchainAdapterProtocol
+from ethereum_adapter import EthereumAdapter, EthereumAdapterError
 from solana_adapter import SolanaAdapter, SolanaAdapterError
 from stellar_adapter import StellarAdapter, StellarAdapterError
 
@@ -96,6 +97,7 @@ def create_dev_app(
         else {
             "STELLAR": StellarAdapter(env=resolved_env),
             "SOLANA": SolanaAdapter(env=resolved_env),
+            "ETHEREUM": EthereumAdapter(env=resolved_env),
         }
     )
 
@@ -234,7 +236,7 @@ def create_dev_app(
                 asset_id=str(target["asset_id"]),
                 expected_source=payload.get("source"),
             )
-        except (StellarAdapterError, SolanaAdapterError) as exc:
+        except (StellarAdapterError, SolanaAdapterError, EthereumAdapterError) as exc:
             return error_response(
                 exc.code,
                 exc.message,

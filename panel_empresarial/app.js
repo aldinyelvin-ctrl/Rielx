@@ -117,6 +117,10 @@
       { value: "SOL", label: "SOL (ACTIVE)" },
       { value: "USDC", label: "USDC (ACTIVE)" },
     ],
+    ETHEREUM: [
+      { value: "ETH", label: "ETH (ACTIVE)" },
+      { value: "USDC", label: "USDC (ACTIVE)" },
+    ],
   };
 
   function syncAssetsForNetwork() {

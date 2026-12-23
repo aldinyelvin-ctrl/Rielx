@@ -118,10 +118,10 @@ def test_enterprise_v1_validates_assets_decimals_and_expiration():
     assert r_float.status_code == 422
     assert r_float.get_json()["error"]["code"] == "INVALID_AMOUNT"
 
-    # Red no activa -> UNSUPPORTED_NETWORK
+    # Red no admitida -> UNSUPPORTED_NETWORK
     b_net = {
-        "network": "ETHEREUM",
-        "asset": "USDC",
+        "network": "BITCOIN",
+        "asset": "BTC",
         "amount": "10.00",
         "internal_reference": "inv-n",
         "expires_at": future,

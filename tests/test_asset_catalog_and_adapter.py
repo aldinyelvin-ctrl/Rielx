@@ -16,19 +16,27 @@ from blockchain_adapter_contract import (
 )
 
 
-def test_active_networks_and_planned_ethereum():
+def test_all_four_networks_active_in_testnets():
     active = list_assets(active_only=True)
-    assert len(active) == 7
-    assert {item.network for item in active} == {"XRPL", "STELLAR", "SOLANA"}
+    assert len(active) == 9
+    assert {item.network for item in active} == {"XRPL", "STELLAR", "SOLANA", "ETHEREUM"}
     assert {item.symbol for item in active if item.network == "XRPL"} == {"XRP", "RLUSD", "USDC"}
     assert {item.symbol for item in active if item.network == "STELLAR"} == {"XLM", "USDC"}
     assert {item.symbol for item in active if item.network == "SOLANA"} == {"SOL", "USDC"}
+    assert {item.symbol for item in active if item.network == "ETHEREUM"} == {"ETH", "USDC"}
 
 
-def test_planned_networks_rejected_when_require_active():
+def test_planned_networks_and_assets_rejected_when_require_active():
     with pytest.raises(AssetCatalogError) as exc_info:
-        get_asset_spec("ETHEREUM", "USDC", require_active=True)
+        get_asset_spec("BITCOIN", "BTC", require_active=True)
     assert exc_info.value.code == "UNSUPPORTED_NETWORK"
+
+    eth_rlusd = get_asset_spec("ETHEREUM", "RLUSD", require_active=False)
+    assert eth_rlusd.status == "PLANNED"
+
+    eth_usdc = get_asset_spec("ETHEREUM", "USDC", require_active=True)
+    assert eth_usdc.status == "ACTIVE"
+    assert eth_usdc.decimals == 6
 
     solana_usdc = get_asset_spec("SOLANA", "USDC", require_active=True)
     assert solana_usdc.status == "ACTIVE"
