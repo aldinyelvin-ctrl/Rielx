@@ -56,6 +56,7 @@ from phase6_postgres_stores import (
     PostgresReportStore,
     PostgresWebhookStore,
 )
+from replay_cache_store import PostgresReplayCache
 from storage_contract import StorageConflictError
 from tenant_auth_store import PostgresAuditStore, PostgresTenantAuthStore
 
@@ -219,9 +220,12 @@ def create_dev_app(
             f"dev_server.py solo está permitido en development o sandbox, no en {resolved_env}"
         )
 
-    resolved_replay_cache = (
-        replay_cache if replay_cache is not None else InMemoryReplayCache()
-    )
+    if replay_cache is not None:
+        resolved_replay_cache: ReplayCacheProtocol = replay_cache
+    elif pool is not None:
+        resolved_replay_cache = PostgresReplayCache(pool=pool, env=resolved_env)
+    else:
+        resolved_replay_cache = InMemoryReplayCache()
     resolved_require_nonce = (
         (resolved_env in ("sandbox", "production"))
         if require_nonce is None
