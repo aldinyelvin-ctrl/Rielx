@@ -179,6 +179,25 @@ class PostgresWebhookStore(_BasePostgresStore):
                 return list(cur.fetchall())
 
     @_map_pg_errors
+    def get_endpoint_for_dispatch(
+        self,
+        tenant_id: str,
+        endpoint_id: str,
+    ) -> dict[str, Any] | None:
+        """Obtiene credenciales del endpoint SOLO para uso interno del worker de despacho."""
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, tenant_id, url, active_secret, enabled
+                    FROM webhook_endpoints
+                    WHERE tenant_id = %s AND id = %s
+                    """,
+                    (tenant_id, endpoint_id),
+                )
+                return cur.fetchone()
+
+    @_map_pg_errors
     def rotate_endpoint_secret(
         self,
         *,
