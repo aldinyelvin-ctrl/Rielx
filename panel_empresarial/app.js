@@ -102,6 +102,10 @@
       { value: "XLM", label: "XLM (ACTIVE)" },
       { value: "USDC", label: "USDC (ACTIVE)" },
     ],
+    SOLANA: [
+      { value: "SOL", label: "SOL (ACTIVE)" },
+      { value: "USDC", label: "USDC (ACTIVE)" },
+    ],
   };
 
   function syncAssetsForNetwork() {

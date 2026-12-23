@@ -16,19 +16,23 @@ from blockchain_adapter_contract import (
 )
 
 
-def test_only_xrpl_and_stellar_are_active_by_default():
+def test_active_networks_and_planned_ethereum():
     active = list_assets(active_only=True)
-    assert len(active) == 5
-    assert {item.network for item in active} == {"XRPL", "STELLAR"}
+    assert len(active) == 7
+    assert {item.network for item in active} == {"XRPL", "STELLAR", "SOLANA"}
     assert {item.symbol for item in active if item.network == "XRPL"} == {"XRP", "RLUSD", "USDC"}
     assert {item.symbol for item in active if item.network == "STELLAR"} == {"XLM", "USDC"}
+    assert {item.symbol for item in active if item.network == "SOLANA"} == {"SOL", "USDC"}
 
 
 def test_planned_networks_rejected_when_require_active():
-    for net, sym in [("ETHEREUM", "USDC"), ("SOLANA", "USDC")]:
-        with pytest.raises(AssetCatalogError) as exc_info:
-            get_asset_spec(net, sym, require_active=True)
-        assert exc_info.value.code == "UNSUPPORTED_NETWORK"
+    with pytest.raises(AssetCatalogError) as exc_info:
+        get_asset_spec("ETHEREUM", "USDC", require_active=True)
+    assert exc_info.value.code == "UNSUPPORTED_NETWORK"
+
+    solana_usdc = get_asset_spec("SOLANA", "USDC", require_active=True)
+    assert solana_usdc.status == "ACTIVE"
+    assert solana_usdc.decimals == 6
 
     stellar_usdc = get_asset_spec("STELLAR", "USDC", require_active=True)
     assert stellar_usdc.status == "ACTIVE"

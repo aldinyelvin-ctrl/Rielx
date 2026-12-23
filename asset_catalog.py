@@ -90,14 +90,22 @@ _ASSET_CATALOG: tuple[AssetSpec, ...] = (
         decimals=6,
         status="PLANNED",
     ),
-    # Fase 4: Solana (planificada)
+    # Fase 4: Solana Devnet (activa en development/sandbox)
     AssetSpec(
-        asset_id="solana:USDC:spl",
+        asset_id="solana:SOL:native",
+        network="SOLANA",
+        symbol="SOL",
+        issuer_or_contract=None,
+        decimals=9,
+        status="ACTIVE",
+    ),
+    AssetSpec(
+        asset_id="solana:USDC:mint",
         network="SOLANA",
         symbol="USDC",
         issuer_or_contract="SOLANA_USDC_MINT",
         decimals=6,
-        status="PLANNED",
+        status="ACTIVE",
     ),
 )
 
