@@ -144,13 +144,29 @@
         <hr class="divider" />
 
         <h2 id="webhooks">Webhooks <span class="badge badge-active">HMAC-SHA256</span></h2>
+        <form id="webhook-form">
+          <label for="wh-url">URL Endpoint (prueba local)</label>
+          <input id="wh-url" class="mono" type="url" placeholder="https://webhook.ejemplo.local/rielx" required />
+
+          <label for="wh-event">Evento</label>
+          <select id="wh-event">
+            <option value="payment.verified">payment.verified</option>
+          </select>
+
+          <button type="submit">Registrar Endpoint</button>
+        </form>
         <div class="list">
           <div class="row">
             <div>Rotación: <span class="badge badge-active">active_secret</span> + <span class="badge badge-planned">previous_secret</span></div>
             <div class="muted" style="margin-top:4px;">Reintentos auditados conservando <span class="mono">event_id</span> y payload original.</div>
           </div>
-          <button id="refresh-webhooks-btn" class="btn-secondary" type="button">Consultar GET /v1/webhook-endpoints</button>
+          <div class="btn-row">
+            <button id="refresh-webhooks-btn" class="btn-secondary" type="button">Endpoints</button>
+            <button id="refresh-deliveries-btn" class="btn-secondary" type="button">Entregas</button>
+          </div>
           <div id="webhooks-status" class="row muted">Sin consultar aún.</div>
+          <div id="deliveries-list" class="list"></div>
+          <pre id="webhook-json" class="response-box mono" hidden></pre>
         </div>
       </section>
 

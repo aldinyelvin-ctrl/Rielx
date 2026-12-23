@@ -8,8 +8,11 @@ Solo para entornos locales `development` o `sandbox`.
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
+import time
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -30,6 +33,11 @@ from blockchain_adapter_contract import BlockchainAdapterProtocol
 from ethereum_adapter import EthereumAdapter, EthereumAdapterError
 from solana_adapter import SolanaAdapter, SolanaAdapterError
 from stellar_adapter import StellarAdapter, StellarAdapterError
+from webhooks_engine import (
+    WebhookEndpoint,
+    create_delivery as create_webhook_delivery,
+    sign_webhook_payload,
+)
 
 PANEL_DIR = Path(__file__).resolve().parent / "panel_empresarial"
 
@@ -80,6 +88,7 @@ def create_dev_app(
     key_lookup: Callable[[str], ApiKeyRecord | None] | None = None,
     allowed_origins: frozenset[str] = ALLOWED_LOCAL_ORIGINS,
     adapters: dict[str, BlockchainAdapterProtocol] | None = None,
+    webhook_sender: Callable[[str, dict[str, str], bytes], int] | None = None,
 ) -> Flask:
     """Crea la app local de integración Panel <-> Enterprise V1."""
     resolved_env = (
@@ -91,6 +100,92 @@ def create_dev_app(
         )
 
     store = InMemoryEnterpriseStore()
+    webhook_endpoints: dict[str, dict] = {}
+    webhook_secrets: dict[str, WebhookEndpoint] = {}
+    webhook_deliveries: list[dict] = []
+
+    def _dispatch_payment_verified(payment_record: dict) -> None:
+        tenant_id = payment_record["tenant_id"]
+        now_ts = int(time.time())
+        event_payload = {
+            "event": "payment.verified",
+            "end_to_end_id": payment_record.get("end_to_end_id"),
+            "payment_request_id": payment_record.get("id"),
+            "network": payment_record.get("network"),
+            "asset_id": payment_record.get("asset_id"),
+            "delivered_amount": str(
+                payment_record["verification"]["delivered_amount"]
+            ),
+            "tx_hash": payment_record.get("verified_tx_hash"),
+            "status": "VERIFIED",
+        }
+        raw_payload = json.dumps(
+            event_payload, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+
+        for ep_id, ep_meta in webhook_endpoints.items():
+            if ep_meta["tenant_id"] != tenant_id or not ep_meta["enabled"]:
+                continue
+            if "payment.verified" not in ep_meta["events"]:
+                continue
+            ep_secret = webhook_secrets[ep_id]
+            delivery = create_webhook_delivery(
+                endpoint_id=ep_id,
+                event_type="payment.verified",
+                payload=event_payload,
+                now_seconds=now_ts,
+            )
+            ts_str = str(now_ts)
+            sig = sign_webhook_payload(
+                ep_secret.active_secret,
+                delivery.event_id,
+                ts_str,
+                raw_payload,
+            )
+            headers = {
+                "Content-Type": "application/json",
+                "X-Rielx-Event-Id": delivery.event_id,
+                "X-Rielx-Event-Type": "payment.verified",
+                "X-Rielx-Webhook-Timestamp": ts_str,
+                "X-Rielx-Webhook-Signature": sig,
+            }
+
+            http_status: int | None = None
+            delivery_status = "PENDING"
+            error_detail: str | None = None
+
+            if webhook_sender is not None:
+                try:
+                    http_status = int(
+                        webhook_sender(ep_meta["url"], headers, raw_payload)
+                    )
+                    if 200 <= http_status < 300:
+                        delivery_status = "DELIVERED"
+                    else:
+                        delivery_status = "RETRYABLE"
+                        error_detail = f"HTTP {http_status}"
+                except Exception as exc:
+                    delivery_status = "RETRYABLE"
+                    error_detail = str(exc)
+            else:
+                delivery_status = "RECORDED_LOCAL"
+
+            webhook_deliveries.append(
+                {
+                    "delivery_id": delivery.delivery_id,
+                    "event_id": delivery.event_id,
+                    "endpoint_id": ep_id,
+                    "tenant_id": tenant_id,
+                    "event_type": "payment.verified",
+                    "status": delivery_status,
+                    "http_status": http_status,
+                    "attempt": delivery.attempt,
+                    "timestamp": ts_str,
+                    "signature": sig,
+                    "error": error_detail,
+                    "payload": event_payload,
+                }
+            )
     resolved_adapters: dict[str, BlockchainAdapterProtocol] = (
         dict(adapters)
         if adapters is not None
@@ -276,6 +371,7 @@ def create_dev_app(
                     for p in result.provider_results
                 ],
             }
+            _dispatch_payment_verified(target)
             return jsonify({"success": True, "data": target}), 200
 
         reason = (result.discrepancy_reason or "VERIFICATION_FAILED").strip()
@@ -299,13 +395,109 @@ def create_dev_app(
             },
         )
 
+    @app.post("/v1/webhook-endpoints")
+    def create_webhook_endpoint():
+        key_id = request.headers.get("X-Rielx-Key", "").strip()
+        timestamp = request.headers.get("X-Rielx-Timestamp")
+        signature = request.headers.get("X-Rielx-Signature")
+        raw_body = request.get_data()
+
+        key_record = resolved_lookup(key_id) if key_id else None
+        ok, auth_reason = verify_hmac_request(
+            key_record=key_record,
+            timestamp=timestamp,
+            signature=signature,
+            method=request.method,
+            path=request.path,
+            body=raw_body,
+        )
+        if not ok or key_record is None:
+            return error_response("UNAUTHORIZED", auth_reason, status_code=401)
+
+        if not is_role_allowed(key_record.role, CREATE_PAYMENT_REQUEST_ROLES):
+            return error_response(
+                "FORBIDDEN",
+                f"Rol {key_record.role} no autorizado para administrar webhooks",
+                status_code=403,
+            )
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return error_response(
+                "INVALID_WEBHOOK",
+                "Cuerpo JSON inválido",
+                status_code=400,
+            )
+        url = payload.get("url")
+        if not isinstance(url, str) or not url.strip().startswith(("http://", "https://")):
+            return error_response(
+                "INVALID_WEBHOOK",
+                "url debe ser HTTP o HTTPS válida",
+                status_code=422,
+            )
+        events = payload.get("events") or ["payment.verified"]
+        if not isinstance(events, list) or not all(isinstance(e, str) and e.strip() for e in events):
+            return error_response(
+                "INVALID_WEBHOOK",
+                "events debe ser una lista no vacía de strings",
+                status_code=422,
+            )
+
+        active_secret = payload.get("secret")
+        if not isinstance(active_secret, str) or not active_secret.strip():
+            active_secret = secrets.token_hex(24)
+        else:
+            active_secret = active_secret.strip()
+
+        ep_id = f"whe_{uuid.uuid4().hex[:16]}"
+        webhook_secrets[ep_id] = WebhookEndpoint(
+            id=ep_id,
+            tenant_id=key_record.tenant_id,
+            url=url.strip(),
+            active_secret=active_secret,
+            previous_secret=None,
+            enabled=True,
+        )
+        public_meta = {
+            "id": ep_id,
+            "tenant_id": key_record.tenant_id,
+            "url": url.strip(),
+            "events": [e.strip() for e in events],
+            "enabled": True,
+            "has_active_secret": True,
+            "has_previous_secret": False,
+            "created_at": int(time.time()),
+        }
+        webhook_endpoints[ep_id] = public_meta
+        return jsonify({"success": True, "data": public_meta}), 201
+
     @app.get("/v1/webhook-endpoints")
     def list_webhook_endpoints():
-        return jsonify({"success": True, "data": []}), 200
+        key_id = request.headers.get("X-Rielx-Key", "").strip()
+        key_record = resolved_lookup(key_id) if key_id else None
+        if key_record is not None:
+            items = [
+                ep
+                for ep in webhook_endpoints.values()
+                if ep["tenant_id"] == key_record.tenant_id
+            ]
+        else:
+            items = list(webhook_endpoints.values())
+        return jsonify({"success": True, "data": items}), 200
 
     @app.get("/v1/webhook-deliveries")
     def list_webhook_deliveries():
-        return jsonify({"success": True, "data": []}), 200
+        key_id = request.headers.get("X-Rielx-Key", "").strip()
+        key_record = resolved_lookup(key_id) if key_id else None
+        if key_record is not None:
+            items = [
+                d
+                for d in webhook_deliveries
+                if d["tenant_id"] == key_record.tenant_id
+            ]
+        else:
+            items = list(webhook_deliveries)
+        return jsonify({"success": True, "data": items}), 200
 
     @app.get("/v1/reconciliation/runs")
     def list_reconciliation_runs():

@@ -17,6 +17,12 @@
   const copyJsonBtn = document.getElementById("copy-json-btn");
 
   const refreshWebhooksBtn = document.getElementById("refresh-webhooks-btn");
+  const refreshDeliveriesBtn = document.getElementById("refresh-deliveries-btn");
+  const webhookForm = document.getElementById("webhook-form");
+  const whUrlInput = document.getElementById("wh-url");
+  const whEventSelect = document.getElementById("wh-event");
+  const deliveriesList = document.getElementById("deliveries-list");
+  const webhookJson = document.getElementById("webhook-json");
   const webhooksStatus = document.getElementById("webhooks-status");
   const refreshReconBtn = document.getElementById("refresh-recon-btn");
   const reconStatus = document.getElementById("recon-status");
@@ -248,12 +254,85 @@
     }
   }
 
+  webhookForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const url = whUrlInput.value.trim();
+    const eventType = whEventSelect.value;
+    if (!url) {
+      return;
+    }
+    const path = "/v1/webhook-endpoints";
+    const rawBody = JSON.stringify({ url, events: [eventType] });
+    webhooksStatus.textContent = "Registrando endpoint...";
+    try {
+      const headers = await computeHmacHeaders("POST", path, rawBody);
+      const response = await fetch(`${getBaseUrl()}${path}`, {
+        method: "POST",
+        headers,
+        body: rawBody,
+      });
+      const body = await response.json();
+      webhookJson.hidden = false;
+      webhookJson.textContent = JSON.stringify(body, null, 2);
+      if (response.ok) {
+        webhooksStatus.textContent = `Endpoint registrado: ${(body.data && body.data.id) || "OK"}`;
+        whUrlInput.value = "";
+      } else {
+        const code = (body && body.error && body.error.code) || `HTTP ${response.status}`;
+        webhooksStatus.textContent = `Error al registrar: ${code} (HTTP ${response.status})`;
+      }
+    } catch (err) {
+      webhooksStatus.textContent = `No disponible (${err.message || err})`;
+    }
+  });
+
   refreshWebhooksBtn.addEventListener("click", () => {
     fetchReadOnlySection(
       "/v1/webhook-endpoints",
       webhooksStatus,
       "Estado vacío: sin endpoints de webhook registrados en esta sesión local."
     );
+  });
+
+  refreshDeliveriesBtn.addEventListener("click", async () => {
+    webhooksStatus.textContent = "Consultando entregas...";
+    deliveriesList.innerHTML = "";
+    try {
+      const headers = {};
+      const keyId = apiKeyInput.value.trim();
+      if (keyId) {
+        headers["X-Rielx-Key"] = keyId;
+      }
+      const response = await fetch(`${getBaseUrl()}/v1/webhook-deliveries`, { headers });
+      const body = await response.json();
+      if (!response.ok) {
+        const code = (body && body.error && body.error.code) || `HTTP ${response.status}`;
+        webhooksStatus.textContent = `Error: ${code}`;
+        return;
+      }
+      const items = (body && Array.isArray(body.data)) ? body.data : [];
+      if (items.length === 0) {
+        webhooksStatus.textContent = "Estado vacío: sin entregas de webhook registradas.";
+        webhookJson.hidden = true;
+        return;
+      }
+      webhooksStatus.textContent = `${items.length} entrega(s) registrada(s).`;
+      items.forEach((d) => {
+        const row = document.createElement("div");
+        row.className = "row";
+        const badgeClass =
+          d.status === "DELIVERED" || d.status === "RECORDED_LOCAL"
+            ? "badge badge-active"
+            : "badge badge-planned";
+        const httpLabel = d.http_status != null ? `HTTP ${d.http_status}` : "LOCAL";
+        row.innerHTML = `<span class="${badgeClass}">${d.status}</span> <span class="mono">${d.event_id}</span> · ${d.event_type} · ${httpLabel}`;
+        deliveriesList.appendChild(row);
+      });
+      webhookJson.hidden = false;
+      webhookJson.textContent = JSON.stringify(items[items.length - 1], null, 2);
+    } catch (err) {
+      webhooksStatus.textContent = `No disponible (${err.message || err})`;
+    }
   });
 
   refreshReconBtn.addEventListener("click", () => {
