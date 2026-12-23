@@ -192,6 +192,32 @@
         <div id="rep-output" class="list mono"></div>
         <div id="reports-status" class="row muted">Sin consultar aún.</div>
       </section>
+
+      <section class="card card-span-2" id="historial">
+        <div class="history-toolbar">
+          <h2 style="margin:0;">Historial Reciente de Solicitudes <span class="badge badge-active">GET /v1/payment-requests</span></h2>
+          <button id="refresh-history-btn" class="btn-secondary" type="button">Actualizar historial</button>
+        </div>
+        <div id="history-status" class="muted" style="margin-top:8px;">Sin consultar aún.</div>
+        <div class="table-wrap">
+          <table class="history-table">
+            <thead>
+              <tr>
+                <th>end_to_end_id</th>
+                <th>Red / Activo</th>
+                <th>Importe</th>
+                <th>Referencia Interna</th>
+                <th>Estado</th>
+              </tr>
+            </thead>
+            <tbody id="history-tbody">
+              <tr>
+                <td colspan="5" class="empty-cell">No hay solicitudes registradas en la sesión actual.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
   </main>
 

@@ -20,6 +20,9 @@
   const reconStatus = document.getElementById("recon-status");
   const refreshReportsBtn = document.getElementById("refresh-reports-btn");
   const reportsStatus = document.getElementById("reports-status");
+  const refreshHistoryBtn = document.getElementById("refresh-history-btn");
+  const historyStatus = document.getElementById("history-status");
+  const historyTbody = document.getElementById("history-tbody");
   const repBtn = document.getElementById("rep-export");
   const repOutput = document.getElementById("rep-output");
 
@@ -145,6 +148,9 @@
         row.className = "row";
         row.innerHTML = `<span class="badge badge-active">${response.status} ${d.status}</span> <span class="mono">${d.end_to_end_id}</span> — ${d.network}:${d.symbol} <span class="mono">${d.amount}</span> (${d.internal_reference})`;
         prList.prepend(row);
+        if (response.status === 200 || response.status === 201) {
+          refreshPaymentHistory();
+        }
       } else {
         const errCode = (jsonBody && jsonBody.error && jsonBody.error.code) || "ERROR";
         lastResponseId = (jsonBody && jsonBody.error && jsonBody.error.request_id) || "";
@@ -219,6 +225,87 @@
       "Estado vacío: sin reportes generados en esta sesión local."
     );
   });
+
+  function statusBadgeClass(status) {
+    const s = String(status || "").toUpperCase();
+    if (s === "VERIFIED" || s === "CONFIRMED" || s === "DELIVERED") {
+      return "badge badge-active";
+    }
+    if (s === "EXPIRED" || s === "FAILED" || s === "CANCELLED") {
+      return "badge badge-error";
+    }
+    return "badge badge-planned";
+  }
+
+  function renderHistoryRows(items) {
+    historyTbody.innerHTML = "";
+    if (!Array.isArray(items) || items.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 5;
+      td.className = "empty-cell";
+      td.textContent = "No hay solicitudes registradas en la sesión actual.";
+      tr.appendChild(td);
+      historyTbody.appendChild(tr);
+      return;
+    }
+
+    items.forEach((item) => {
+      const tr = document.createElement("tr");
+
+      const tdE2e = document.createElement("td");
+      tdE2e.className = "mono";
+      tdE2e.textContent = item.end_to_end_id || item.id || "—";
+
+      const tdAsset = document.createElement("td");
+      tdAsset.textContent = `${item.network || "—"} / ${item.symbol || item.asset || "—"}`;
+
+      const tdAmount = document.createElement("td");
+      tdAmount.className = "mono";
+      tdAmount.textContent = String(item.amount != null ? item.amount : "—");
+
+      const tdRef = document.createElement("td");
+      tdRef.textContent = item.internal_reference || "—";
+
+      const tdStatus = document.createElement("td");
+      const badge = document.createElement("span");
+      badge.className = statusBadgeClass(item.status);
+      badge.textContent = item.status || "PENDING";
+      tdStatus.appendChild(badge);
+
+      tr.append(tdE2e, tdAsset, tdAmount, tdRef, tdStatus);
+      historyTbody.appendChild(tr);
+    });
+  }
+
+  async function refreshPaymentHistory() {
+    historyStatus.textContent = "Consultando GET /v1/payment-requests...";
+    const headers = {};
+    const keyId = apiKeyInput.value.trim();
+    if (keyId) {
+      headers["X-Rielx-Key"] = keyId;
+    }
+
+    try {
+      const response = await fetch(`${getBaseUrl()}/v1/payment-requests`, { headers });
+      const body = await response.json();
+      if (!response.ok) {
+        const code = (body && body.error && body.error.code) || `HTTP ${response.status}`;
+        historyStatus.textContent = `Error al consultar historial: ${code} (HTTP ${response.status})`;
+        return;
+      }
+      const items = (body && Array.isArray(body.data)) ? body.data : [];
+      renderHistoryRows(items);
+      historyStatus.textContent =
+        items.length === 0
+          ? "Estado vacío: 0 solicitudes en la sesión actual."
+          : `${items.length} solicitud(es) cargada(s).`;
+    } catch (err) {
+      historyStatus.textContent = `No se pudo conectar al servidor (${err.message || err}).`;
+    }
+  }
+
+  refreshHistoryBtn.addEventListener("click", refreshPaymentHistory);
 
   repBtn.addEventListener("click", () => {
     const cat = document.getElementById("rep-category").value;
