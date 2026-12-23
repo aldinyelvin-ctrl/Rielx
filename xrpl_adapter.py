@@ -393,5 +393,79 @@ class XRPLAdapter(PaymentAdapter):
         )
 
 
+class XRPLMultiProviderAdapter:
+    """Adaptador XRPL multi-proveedor alineado con BlockchainAdapterProtocol."""
+
+    network = "XRPL"
+
+    def __init__(self, primary_provider, secondary_provider=None) -> None:
+        self._primary = primary_provider
+        self._secondary = secondary_provider
+
+    def verify_transaction(
+        self,
+        tx_hash: str,
+        *,
+        expected_destination: str,
+        expected_amount: str,
+        asset_id: str,
+        expected_source: str | None = None,
+        metadata: dict | None = None,
+    ):
+        from blockchain_adapter_contract import (
+            MultiProviderVerificationResult,
+            ProviderVerification,
+        )
+
+        p1 = self._primary.check_tx(
+            tx_hash,
+            expected_destination=expected_destination,
+            expected_amount=expected_amount,
+            asset_id=asset_id,
+            expected_source=expected_source,
+        )
+        results = [p1]
+
+        if self._secondary is None:
+            return MultiProviderVerificationResult(
+                verified=False,
+                tx_hash=tx_hash,
+                network=self.network,
+                asset_id=asset_id,
+                discrepancy_detected=True,
+                discrepancy_reason="Falta proveedor secundario independiente",
+                provider_results=tuple(results),
+            )
+
+        p2 = self._secondary.check_tx(
+            tx_hash,
+            expected_destination=expected_destination,
+            expected_amount=expected_amount,
+            asset_id=asset_id,
+            expected_source=expected_source,
+        )
+        results.append(p2)
+
+        if p1.verified and p2.verified and p1.delivered_amount == p2.delivered_amount:
+            return MultiProviderVerificationResult(
+                verified=True,
+                tx_hash=tx_hash,
+                network=self.network,
+                asset_id=asset_id,
+                discrepancy_detected=False,
+                provider_results=tuple(results),
+            )
+
+        return MultiProviderVerificationResult(
+            verified=False,
+            tx_hash=tx_hash,
+            network=self.network,
+            asset_id=asset_id,
+            discrepancy_detected=True,
+            discrepancy_reason="Discrepancia entre proveedor principal y secundario",
+            provider_results=tuple(results),
+        )
+
+
 if __name__ == "__main__":
     print("Conexión XRPL Testnet OK" if XRPLAdapter().test_connection() else "Error")

@@ -18,3 +18,21 @@ __pycache__/
 # Sistema operativo
 .DS_Store
 Thumbs.db
+# Bases de datos locales SQLite
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# Archivos auxiliares SQLite WAL
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Borradores, auditorías y respaldos locales
+test_xrpl_adapter.backup.py
+ri
+auditoria_codigo_rielx.txt
+estructura_rielx.txt

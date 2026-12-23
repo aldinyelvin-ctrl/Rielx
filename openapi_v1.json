@@ -1,0 +1,123 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Rielx Enterprise API",
+    "version": "1.0.0",
+    "description": "Infraestructura financiera B2B no custodial sobre XRPL (montos en string decimal exacto; conciliación de solo lectura)."
+  },
+  "servers": [
+    {"url": "https://sandbox.api.rielx.local", "description": "Sandbox (XRPL Testnet)"},
+    {"url": "https://api.rielx.local", "description": "Production (XRPL Mainnet)"}
+  ],
+  "components": {
+    "securitySchemes": {
+      "ApiKeyAuth": {"type": "apiKey", "in": "header", "name": "X-Rielx-Key"},
+      "HmacSignature": {"type": "apiKey", "in": "header", "name": "X-Rielx-Signature"}
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["success", "error"],
+        "properties": {
+          "success": {"type": "boolean", "const": false},
+          "error": {
+            "type": "object",
+            "required": ["code", "message", "details", "request_id"],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "INVALID_AMOUNT",
+                  "UNSUPPORTED_ASSET",
+                  "UNSUPPORTED_NETWORK",
+                  "INVALID_EXPIRATION",
+                  "IDEMPOTENCY_CONFLICT",
+                  "UNAUTHORIZED",
+                  "FORBIDDEN",
+                  "NOT_FOUND",
+                  "RATE_LIMIT_EXCEEDED",
+                  "QUOTA_EXCEEDED",
+                  "INSUFFICIENT_BALANCE",
+                  "INVALID_SIGNATURE"
+                ]
+              },
+              "message": {"type": "string"},
+              "details": {"type": "object"},
+              "request_id": {"type": "string"}
+            }
+          }
+        }
+      },
+      "PaymentRequestCreate": {
+        "type": "object",
+        "required": ["network", "asset", "amount", "internal_reference", "expires_at"],
+        "properties": {
+          "network": {"type": "string", "enum": ["XRPL"]},
+          "asset": {"type": "string", "enum": ["XRP", "RLUSD", "USDC"]},
+          "amount": {"type": "string", "description": "Importe decimal exacto como string (nunca float)."},
+          "internal_reference": {"type": "string"},
+          "expires_at": {"type": "string", "format": "date-time"},
+          "return_url": {"type": "string", "format": "uri"},
+          "commercial_reference": {"type": "string"},
+          "end_to_end_id": {"type": "string"}
+        }
+      }
+    }
+  },
+  "security": [{"ApiKeyAuth": [], "HmacSignature": []}],
+  "paths": {
+    "/v1/payment-requests": {
+      "post": {
+        "summary": "Crear solicitud de pago no custodial",
+        "parameters": [
+          {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string"}},
+          {"name": "X-Rielx-Timestamp", "in": "header", "required": true, "schema": {"type": "string"}}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema": {"$ref": "#/components/schemas/PaymentRequestCreate"}}
+          }
+        },
+        "responses": {
+          "200": {"description": "Replay idempotente con mismo payload"},
+          "201": {"description": "Solicitud de pago creada"},
+          "400": {"description": "Solicitud inválida", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "401": {"description": "No autenticado", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "403": {"description": "Rol sin permiso", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "404": {"description": "No encontrado", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "409": {"description": "Conflicto de idempotencia", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "422": {"description": "Error de validación de dominio", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "429": {"description": "Límite de tasa o cuota excedido", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "500": {"description": "Error interno", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "503": {"description": "Almacenamiento o proveedor no disponible", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+        }
+      }
+    },
+    "/v1/webhook-endpoints": {
+      "post": {"summary": "Registrar endpoint de webhook", "responses": {"201": {"description": "Endpoint creado"}}},
+      "get": {"summary": "Listar endpoints de webhook", "responses": {"200": {"description": "Lista de endpoints"}}}
+    },
+    "/v1/webhook-deliveries": {
+      "get": {"summary": "Consultar entregas de webhooks", "responses": {"200": {"description": "Lista de entregas"}}}
+    },
+    "/v1/reconciliation/runs": {
+      "post": {"summary": "Ejecutar conciliación de solo lectura", "responses": {"201": {"description": "Conciliación ejecutada"}}},
+      "get": {"summary": "Listar ejecuciones de conciliación", "responses": {"200": {"description": "Lista de ejecuciones"}}}
+    },
+    "/v1/reconciliation/discrepancies": {
+      "get": {"summary": "Listar discrepancias detectadas", "responses": {"200": {"description": "Lista de discrepancias"}}}
+    },
+    "/v1/reports": {
+      "post": {"summary": "Generar reporte operativo", "responses": {"201": {"description": "Reporte generado"}}},
+      "get": {"summary": "Listar reportes", "responses": {"200": {"description": "Lista de reportes"}}}
+    },
+    "/v1/reports/{id}/download": {
+      "get": {
+        "summary": "Descargar reporte (JSON, CSV, TXT, PDF)",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "Archivo exportado"}}
+      }
+    }
+  }
+}

@@ -248,6 +248,171 @@ class XRPLAdapterTests(unittest.TestCase):
         self.assertFalse(result.verified)
         self.assertEqual(result.reason, "No se aceptan pagos parciales")
 
+    def _verification_request(self, asset=None, source=None):
+        asset = asset or Asset("XRP")
+        amount = Decimal("0.001") if asset.is_xrp else Decimal("2.5")
+
+        return PaymentVerificationRequest(
+            tx_hash=TX_HASH,
+            amount=amount,
+            asset=asset,
+            destination=ADDRESS,
+            source=source,
+        )
+
+    def _valid_xrp_response(self, **overrides):
+        result = {
+            "validated": True,
+            "hash": TX_HASH,
+            "tx_json": {
+                "TransactionType": "Payment",
+                "Account": ADDRESS,
+                "Destination": ADDRESS,
+                "Amount": "1000",
+                "Flags": 0,
+            },
+            "ledger_index": 123,
+            "meta": {
+                "TransactionResult": "tesSUCCESS",
+                "delivered_amount": "1000",
+            },
+        }
+        for key, value in overrides.items():
+            result[key] = value
+        return result
+
+    def test_verification_rejects_unvalidated_transaction(self):
+        response = self._valid_xrp_response(validated=False)
+        adapter = self.make_adapter(FakeResponse(response))
+
+        result = adapter.verify_payment(self._verification_request())
+
+        self.assertFalse(result.verified)
+        self.assertEqual(result.reason, "La transacción aún no está validada")
+
+    def test_verification_rejects_different_returned_hash(self):
+        response = self._valid_xrp_response(hash="D" * 64)
+        adapter = self.make_adapter(FakeResponse(response))
+
+        result = adapter.verify_payment(self._verification_request())
+
+        self.assertFalse(result.verified)
+        self.assertEqual(result.reason, "El hash devuelto no coincide con el pago solicitado")
+
+    def test_verification_rejects_wrong_destination(self):
+        response = self._valid_xrp_response()
+        response["tx_json"]["Destination"] = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"
+        adapter = self.make_adapter(FakeResponse(response))
+
+        result = adapter.verify_payment(self._verification_request())
+
+        self.assertFalse(result.verified)
+        self.assertEqual(result.reason, "El destino no coincide con el pago esperado")
+
+    def test_verification_rejects_wrong_source(self):
+        response = self._valid_xrp_response()
+        response["tx_json"]["Account"] = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"
+        adapter = self.make_adapter(FakeResponse(response))
+
+        result = adapter.verify_payment(
+            self._verification_request(source=ADDRESS)
+        )
+
+        self.assertFalse(result.verified)
+        self.assertEqual(result.reason, "El origen no coincide con el pagador esperado")
+
+    def test_verification_rejects_wrong_delivered_amount(self):
+        response = self._valid_xrp_response()
+        response["meta"]["delivered_amount"] = "500"
+        adapter = self.make_adapter(FakeResponse(response))
+
+        result = adapter.verify_payment(self._verification_request())
+
+        self.assertFalse(result.verified)
+        self.assertEqual(result.reason, "El ledger no confirmó la entrega exacta esperada")
+
+    def test_verification_rejects_wrong_issued_asset_issuer(self):
+        asset = Asset("RLUSD", issuer=ISSUER)
+        wrong_amount = {
+            "currency": asset.ledger_currency,
+            "issuer": "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe",
+            "value": "2.5",
+        }
+        response = {
+            "validated": True,
+            "hash": TX_HASH,
+            "tx_json": {
+                "TransactionType": "Payment",
+                "Account": ADDRESS,
+                "Destination": ADDRESS,
+                "Amount": wrong_amount,
+                "Flags": 0,
+            },
+            "ledger_index": 123,
+            "meta": {
+                "TransactionResult": "tesSUCCESS",
+                "delivered_amount": wrong_amount,
+            },
+        }
+        adapter = self.make_adapter(FakeResponse(response))
+
+        result = adapter.verify_payment(
+            PaymentVerificationRequest(
+                tx_hash=TX_HASH,
+                amount=Decimal("2.5"),
+                asset=asset,
+                destination=ADDRESS,
+            )
+        )
+
+        self.assertFalse(result.verified)
+        self.assertEqual(result.reason, "El importe o activo no coincide con el pago esperado")
+
+    def test_verification_rejects_unavailable_transaction(self):
+        adapter = self.make_adapter(
+            FakeResponse({"error": "txnNotFound"}, successful=False)
+        )
+
+        result = adapter.verify_payment(self._verification_request())
+
+        self.assertFalse(result.verified)
+        self.assertEqual(result.reason, "XRPL no encontró una transacción verificable")
+
+    def test_verification_handles_connection_error(self):
+        class BrokenClient:
+            def request(self, request):
+                raise ConnectionError("simulated connection failure")
+
+        with (
+            patch.dict(os.environ, {"XRPL_NETWORK": "testnet"}),
+            patch("xrpl_adapter.load_dotenv"),
+        ):
+            adapter = XRPLAdapter(
+                require_signer=False,
+                client=BrokenClient(),
+            )
+
+        result = adapter.verify_payment(self._verification_request())
+
+        self.assertFalse(result.verified)
+        self.assertEqual(
+            result.reason,
+            "No fue posible consultar la transacción en XRPL Testnet",
+        )
+
+    def test_verification_rejects_incomplete_response(self):
+        adapter = self.make_adapter(
+            FakeResponse({"validated": True, "hash": TX_HASH})
+        )
+
+        result = adapter.verify_payment(self._verification_request())
+
+        self.assertFalse(result.verified)
+        self.assertEqual(
+            result.reason,
+            "La transacción no es un Payment",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
