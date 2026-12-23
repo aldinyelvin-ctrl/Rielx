@@ -1,6 +1,12 @@
 (function () {
   const envSelector = document.getElementById("env-selector");
   const envBanner = document.getElementById("env-banner");
+  const loginScreen = document.getElementById("login-screen");
+  const appShell = document.getElementById("app-shell");
+  const loginFeedback = document.getElementById("login-feedback");
+  const sidebarUserEmail = document.getElementById("sidebar-user-email");
+  const sidebarUserTenant = document.getElementById("sidebar-user-tenant");
+  const sidebarUserRole = document.getElementById("sidebar-user-role");
   const apiBaseInput = document.getElementById("api-base");
   const panelLoginForm = document.getElementById("panel-login-form");
   const loginEmailInput = document.getElementById("login-email");
@@ -86,13 +92,19 @@
       sessionEmail.textContent = user.email || "";
       sessionTenant.textContent = user.tenant_id || "";
       sessionRole.textContent = user.role || "";
+      if (sidebarUserEmail) sidebarUserEmail.textContent = user.email || "";
+      if (sidebarUserTenant) sidebarUserTenant.textContent = user.tenant_id || "";
+      if (sidebarUserRole) sidebarUserRole.textContent = user.role || "";
+      if (loginScreen) loginScreen.hidden = true;
+      if (appShell) appShell.hidden = false;
+      if (loginFeedback) loginFeedback.textContent = "";
       sessionUserInfo.hidden = false;
-      panelLoginForm.hidden = true;
       sessionStatus.textContent = "Sesión activa (cookie HttpOnly + CSRF en memoria).";
     } else {
       csrfToken = "";
+      if (loginScreen) loginScreen.hidden = false;
+      if (appShell) appShell.hidden = true;
       sessionUserInfo.hidden = true;
-      panelLoginForm.hidden = false;
       sessionStatus.textContent = "Sesión no iniciada.";
     }
   }
@@ -131,7 +143,7 @@
 
   panelLoginForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    sessionStatus.textContent = "Iniciando sesión...";
+    if (loginFeedback) loginFeedback.textContent = "Iniciando sesión...";
     try {
       const response = await panelFetch("/panel/api/auth/login", {
         method: "POST",
@@ -143,13 +155,17 @@
       });
       const body = await response.json();
       if (!response.ok || !body.success) {
-        sessionStatus.textContent = (body && body.error && body.error.message) || "Credenciales inválidas";
+        const msg = (body && body.error && body.error.message) || "Credenciales inválidas";
+        if (loginFeedback) loginFeedback.textContent = msg;
+        sessionStatus.textContent = msg;
         return;
       }
       loginPasswordInput.value = "";
       applySessionUi(body.user, body.csrf_token || "");
     } catch (err) {
-      sessionStatus.textContent = `No disponible (${err.message || err})`;
+      const msg = `No disponible (${err.message || err})`;
+      if (loginFeedback) loginFeedback.textContent = msg;
+      sessionStatus.textContent = msg;
     }
   });
 
