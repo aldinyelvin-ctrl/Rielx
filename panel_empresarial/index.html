@@ -14,285 +14,178 @@
     </div>
 
     <nav class="sidebar-nav" aria-label="Navegación principal">
-      <a href="#resumen">Resumen</a>
-      <a href="#solicitudes">Solicitudes</a>
-      <a href="#webhooks">Webhooks</a>
-      <a href="#conciliacion">Conciliación</a>
-      <a href="#reportes">Reportes</a>
-      <a href="#conexion-api">Conexión API</a>
+      <a href="#resumen" data-view="resumen" class="active">Resumen</a>
+      <a href="#solicitudes" data-view="solicitudes">Solicitudes</a>
+      <a href="#webhooks" data-view="webhooks">Webhooks</a>
+      <a href="#conciliacion" data-view="conciliacion">Conciliación</a>
+      <a href="#reportes" data-view="reportes">Reportes</a>
+      <a href="#conexion-api" data-view="conexion-api">Conexión API</a>
     </nav>
 
     <div class="sidebar-footer">
       <label for="env-selector">Entorno</label>
       <select id="env-selector" aria-label="Selector de Entorno">
-        <option value="development">Development (XRPL Testnet)</option>
-        <option value="sandbox">Sandbox (XRPL Testnet)</option>
+        <option value="development">Development (Multi-Network Testnet)</option>
+        <option value="sandbox">Sandbox (Multi-Network Testnet)</option>
       </select>
     </div>
   </aside>
 
   <main class="main">
-    <header class="page-header" id="resumen">
+    <header class="page-header">
       <div>
         <h1>Panel Empresarial</h1>
-        <p>Infraestructura B2B no custodial sobre XRPL · Montos exactos Decimal/string</p>
+        <p>Infraestructura B2B no custodial multi-red · Montos exactos Decimal/string</p>
       </div>
-      <span class="badge badge-active">XRPL Testnet</span>
+      <span class="badge badge-active">Multi-Network Testnet</span>
     </header>
 
-    <section class="hero-dark">
-      <div>
-        <div class="hero-dark-title">Arquitectura no custodial — Entorno de pruebas (no procesa Mainnet)</div>
-        <div class="hero-dark-sub" id="env-banner">
-          Rielx no custodia fondos ni claves privadas. Solo coordina solicitudes, verifica en red, notifica y concilia.
+    <!-- VISTA: RESUMEN -->
+    <section class="view" id="view-resumen" data-view="resumen">
+      <div class="hero-dark">
+        <div>
+          <div class="hero-dark-title">Arquitectura no custodial — Entorno de pruebas (no procesa Mainnet)</div>
+          <div class="hero-dark-sub" id="env-banner">
+            Rielx no custodia fondos ni claves privadas. Solo coordina solicitudes, verifica en red, notifica y concilia.
+          </div>
+        </div>
+        <a href="#conexion-api" data-nav-view="conexion-api" class="hero-dark-action">Conexión API Local →</a>
+      </div>
+
+      <div class="assets-grid" aria-label="Redes y activos">
+        <div class="asset-card asset-mint">
+          <span class="badge badge-active">ACTIVE</span>
+          <div class="asset-symbol">XRPL / XRP</div>
+          <div class="asset-meta mono">xrpl:XRP:native · 6 dec</div>
+        </div>
+        <div class="asset-card asset-lavender">
+          <span class="badge badge-lavender">ACTIVE</span>
+          <div class="asset-symbol">XRPL / RLUSD</div>
+          <div class="asset-meta mono">xrpl:RLUSD:issuer · 6 dec</div>
+        </div>
+        <div class="asset-card asset-amber">
+          <span class="badge badge-planned">ACTIVE</span>
+          <div class="asset-symbol">XRPL / USDC</div>
+          <div class="asset-meta mono">xrpl:USDC:issuer · 6 dec</div>
+        </div>
+        <div class="asset-card asset-mint">
+          <span class="badge badge-active">ACTIVE (Testnet)</span>
+          <div class="asset-symbol">STELLAR / XLM · USDC</div>
+          <div class="asset-meta mono">stellar:XLM:native · 7 dec</div>
+        </div>
+        <div class="asset-card asset-lavender">
+          <span class="badge badge-lavender">ACTIVE (Devnet)</span>
+          <div class="asset-symbol">SOLANA / SOL · USDC</div>
+          <div class="asset-meta mono">solana:SOL:native · 9 dec</div>
+        </div>
+        <div class="asset-card asset-amber">
+          <span class="badge badge-active">ACTIVE (Sepolia)</span>
+          <div class="asset-symbol">ETHEREUM / ETH · USDC</div>
+          <div class="asset-meta mono">ethereum:ETH:native · 18 dec</div>
         </div>
       </div>
-      <a href="#conexion-api" class="hero-dark-action">Conexión API Local →</a>
+
+      <div class="quick-grid" aria-label="Acceso rápido">
+        <a href="#solicitudes" data-nav-view="solicitudes" class="quick-card">
+          <div class="quick-title">Solicitudes de Pago →</div>
+          <div class="muted">Crear solicitudes idempotentes, verificar tx_hash y consultar historial.</div>
+        </a>
+        <a href="#webhooks" data-nav-view="webhooks" class="quick-card">
+          <div class="quick-title">Webhooks HMAC →</div>
+          <div class="muted">Registrar endpoints de prueba y auditar entregas firmadas.</div>
+        </a>
+        <a href="#conciliacion" data-nav-view="conciliacion" class="quick-card">
+          <div class="quick-title">Conciliación →</div>
+          <div class="muted">Revisar discrepancias en modo estricto de solo lectura.</div>
+        </a>
+        <a href="#reportes" data-nav-view="reportes" class="quick-card">
+          <div class="quick-title">Centro de Reportes →</div>
+          <div class="muted">Filtrar por período con calendario y exportar JSON o CSV.</div>
+        </a>
+      </div>
     </section>
 
-    <section class="assets-grid" aria-label="Redes y activos">
-      <div class="asset-card asset-mint">
-        <span class="badge badge-active">ACTIVE</span>
-        <div class="asset-symbol">XRPL / XRP</div>
-        <div class="asset-meta mono">xrpl:XRP:native · 6 dec</div>
-      </div>
-      <div class="asset-card asset-lavender">
-        <span class="badge badge-lavender">ACTIVE</span>
-        <div class="asset-symbol">XRPL / RLUSD</div>
-        <div class="asset-meta mono">xrpl:RLUSD:issuer · 6 dec</div>
-      </div>
-      <div class="asset-card asset-amber">
-        <span class="badge badge-planned">ACTIVE</span>
-        <div class="asset-symbol">XRPL / USDC</div>
-        <div class="asset-meta mono">xrpl:USDC:issuer · 6 dec</div>
-      </div>
-      <div class="asset-card asset-mint">
-        <span class="badge badge-active">ACTIVE (Testnet)</span>
-        <div class="asset-symbol">STELLAR / XLM · USDC</div>
-        <div class="asset-meta mono">stellar:XLM:native · 7 dec</div>
-      </div>
-      <div class="asset-card asset-lavender">
-        <span class="badge badge-lavender">ACTIVE (Devnet)</span>
-        <div class="asset-symbol">SOLANA / SOL · USDC</div>
-        <div class="asset-meta mono">solana:SOL:native · 9 dec</div>
-      </div>
-      <div class="asset-card asset-amber">
-        <span class="badge badge-active">ACTIVE (Sepolia)</span>
-        <div class="asset-symbol">ETHEREUM / ETH · USDC</div>
-        <div class="asset-meta mono">ethereum:ETH:native · 18 dec</div>
-      </div>
-    </section>
+    <!-- VISTA: SOLICITUDES -->
+    <section class="view" id="view-solicitudes" data-view="solicitudes" hidden>
+      <div class="two-col-grid">
+        <section class="card" id="solicitudes">
+          <h2>Solicitudes de Pago <span class="badge badge-active">POST /v1/payment-requests</span></h2>
+          <form id="pr-form">
+            <label for="pr-network">Red</label>
+            <select id="pr-network">
+              <option value="XRPL">XRPL (ACTIVE)</option>
+              <option value="STELLAR">STELLAR (ACTIVE - Testnet)</option>
+              <option value="ETHEREUM">ETHEREUM (ACTIVE - Sepolia)</option>
+              <option value="SOLANA">SOLANA (ACTIVE - Devnet)</option>
+            </select>
 
-    <div class="content-grid">
-      <section class="card" id="solicitudes">
-        <h2>Solicitudes de Pago <span class="badge badge-active">POST /v1/payment-requests</span></h2>
-        <form id="pr-form">
-          <label for="pr-network">Red</label>
-          <select id="pr-network">
-            <option value="XRPL">XRPL (ACTIVE)</option>
-            <option value="STELLAR">STELLAR (ACTIVE - Testnet)</option>
-            <option value="ETHEREUM">ETHEREUM (ACTIVE - Sepolia)</option>
-            <option value="SOLANA">SOLANA (ACTIVE - Devnet)</option>
-          </select>
+            <label for="pr-asset">Activo</label>
+            <select id="pr-asset">
+              <option value="XRP">XRP (ACTIVE)</option>
+              <option value="RLUSD">RLUSD (ACTIVE)</option>
+              <option value="USDC">USDC (ACTIVE)</option>
+            </select>
 
-          <label for="pr-asset">Activo</label>
-          <select id="pr-asset">
-            <option value="XRP">XRP (ACTIVE)</option>
-            <option value="RLUSD">RLUSD (ACTIVE)</option>
-            <option value="USDC">USDC (ACTIVE)</option>
-          </select>
+            <label for="pr-amount">Importe (Decimal exacto como string)</label>
+            <input id="pr-amount" class="mono" type="text" value="100.00" required />
 
-          <label for="pr-amount">Importe (Decimal exacto como string)</label>
-          <input id="pr-amount" class="mono" type="text" value="100.00" required />
+            <label for="pr-ref">Referencia Interna</label>
+            <input id="pr-ref" type="text" value="INV-2026-001" required />
 
-          <label for="pr-ref">Referencia Interna</label>
-          <input id="pr-ref" type="text" value="INV-2026-001" required />
+            <label for="pr-idem">Idempotency-Key</label>
+            <input id="pr-idem" class="mono" type="text" value="idem-demo-001" required />
 
-          <label for="pr-idem">Idempotency-Key</label>
-          <input id="pr-idem" class="mono" type="text" value="idem-demo-001" required />
+            <button type="submit">Enviar Solicitud Real</button>
+          </form>
 
-          <button type="submit">Enviar Solicitud Real</button>
-        </form>
-
-        <div id="pr-status-area" class="list" hidden>
-          <div>
-            HTTP <span id="pr-http-code" class="badge badge-active">—</span>
-            <span id="pr-e2e-display" class="mono"></span>
-          </div>
-          <div class="btn-row">
-            <button id="copy-id-btn" class="btn-secondary" type="button">Copiar ID</button>
-            <button id="copy-json-btn" class="btn-secondary" type="button">Copiar JSON</button>
-          </div>
-          <pre id="pr-response-json" class="response-box mono"></pre>
-        </div>
-
-        <div id="pr-list" class="list"></div>
-      </section>
-
-      <section class="card" id="conexion-api">
-        <h2>Conexión API Local <span class="badge badge-planned">En memoria</span></h2>
-        <label for="api-base">URL Base API V1</label>
-        <input id="api-base" class="mono" type="text" value="http://127.0.0.1:8080" />
-
-        <label for="api-key">X-Rielx-Key (solo en memoria)</label>
-        <input id="api-key" class="mono" type="text" placeholder="Ej. dev_local_key" autocomplete="off" />
-
-        <label for="hmac-secret">Secreto HMAC (solo en memoria)</label>
-        <input id="hmac-secret" class="mono" type="password" placeholder="Ingresa tu secreto de prueba" autocomplete="off" />
-        <p class="muted">La firma HMAC-SHA256 se calcula en el navegador con Web Crypto API. Ningún secreto se guarda en disco.</p>
-
-        <hr class="divider" />
-
-        <h2 id="webhooks">Webhooks <span class="badge badge-active">HMAC-SHA256</span></h2>
-        <form id="webhook-form">
-          <label for="wh-url">URL Endpoint (prueba local)</label>
-          <input id="wh-url" class="mono" type="url" placeholder="https://webhook.ejemplo.local/rielx" required />
-
-          <label for="wh-event">Evento</label>
-          <select id="wh-event">
-            <option value="payment.verified">payment.verified</option>
-          </select>
-
-          <button type="submit">Registrar Endpoint</button>
-        </form>
-        <div class="list">
-          <div class="row">
-            <div>Rotación: <span class="badge badge-active">active_secret</span> + <span class="badge badge-planned">previous_secret</span></div>
-            <div class="muted" style="margin-top:4px;">Reintentos auditados conservando <span class="mono">event_id</span> y payload original.</div>
-          </div>
-          <div class="btn-row">
-            <button id="refresh-webhooks-btn" class="btn-secondary" type="button">Endpoints</button>
-            <button id="refresh-deliveries-btn" class="btn-secondary" type="button">Entregas</button>
-          </div>
-          <div id="webhooks-status" class="row muted">Sin consultar aún.</div>
-          <div id="deliveries-list" class="list"></div>
-          <pre id="webhook-json" class="response-box mono" hidden></pre>
-        </div>
-      </section>
-
-      <section class="card" id="verificar-pago">
-        <h2>Verificar Pago Recibido <span class="badge badge-active">tx_hash</span></h2>
-        <div class="stepper" aria-label="Progreso de verificación">
-          <span id="vstep-1" class="step-item active">1. Solicitud (PENDING)</span>
-          <span class="step-arrow">→</span>
-          <span id="vstep-2" class="step-item">2. Hash en cadena</span>
-          <span class="step-arrow">→</span>
-          <span id="vstep-3" class="step-item">3. Verificado (VERIFIED)</span>
-        </div>
-        <form id="verify-form">
-          <label for="verify-e2e">end_to_end_id</label>
-          <input id="verify-e2e" class="mono" type="text" placeholder="Ej. E2E-..." required />
-
-          <label for="verify-meta">Red / Activo / Importe</label>
-          <input id="verify-meta" class="mono" type="text" placeholder="Selecciona una fila PENDING o ingresa manualmente" readonly />
-
-          <label for="verify-tx-hash">Hash / Firma de transacción (tx_hash)</label>
-          <input id="verify-tx-hash" class="mono" type="text" placeholder="Pega el tx_hash en cadena" required />
-
-          <button type="submit">Verificar Pago en Cadena</button>
-        </form>
-
-        <div id="verify-status-area" class="list" hidden>
-          <div>
-            HTTP <span id="verify-http-code" class="badge badge-active">—</span>
-            <span id="verify-result-label" class="mono"></span>
-          </div>
-          <pre id="verify-response-json" class="response-box mono"></pre>
-        </div>
-      </section>
-
-      <section class="card" id="conciliacion">
-        <h2>Conciliación de Solo Lectura <span class="badge badge-planned">Read-Only</span></h2>
-        <div class="list">
-          <div class="row">
-            Estados: <span class="mono">OPEN | UNDER_REVIEW | RESOLVED | REJECTED</span>
-          </div>
-          <div class="row muted">
-            Detecta y reporta discrepancias sin modificar pagos, comisiones ni registros contables.
-          </div>
-          <button id="refresh-recon-btn" class="btn-secondary" type="button">Consultar GET /v1/reconciliation/discrepancies</button>
-          <div id="recon-status" class="row muted">Sin consultar aún.</div>
-          <div id="recon-list" class="list"></div>
-        </div>
-      </section>
-
-      <section class="card" id="reportes">
-        <h2>Centro de Reportes <span class="badge badge-active">13 Categorías</span></h2>
-        <label for="rep-category">Categoría</label>
-        <select id="rep-category">
-          <option value="PAYMENTS_RECEIVED">PAYMENTS_RECEIVED</option>
-          <option value="PAYMENTS_VERIFIED">PAYMENTS_VERIFIED</option>
-          <option value="PARTIAL_PAYMENTS">PARTIAL_PAYMENTS</option>
-          <option value="OVERPAID_PAYMENTS">OVERPAID_PAYMENTS</option>
-          <option value="LATE_PAYMENTS">LATE_PAYMENTS</option>
-          <option value="FEES">FEES</option>
-          <option value="PENDING_REQUESTS">PENDING_REQUESTS</option>
-          <option value="EXPIRED_REQUESTS">EXPIRED_REQUESTS</option>
-          <option value="CANCELLED_REQUESTS">CANCELLED_REQUESTS</option>
-          <option value="UNASSOCIATED_PAYMENTS">UNASSOCIATED_PAYMENTS</option>
-          <option value="DISCREPANCIES">DISCREPANCIES</option>
-          <option value="RECONCILIATIONS">RECONCILIATIONS</option>
-          <option value="NOTIFICATIONS">NOTIFICATIONS</option>
-        </select>
-
-        <label for="rep-format">Formato de Exportación</label>
-        <select id="rep-format">
-          <option value="JSON">JSON</option>
-          <option value="CSV">CSV</option>
-          <option value="TXT">TXT</option>
-          <option value="PDF">PDF</option>
-        </select>
-
-        <label for="date-picker-trigger">Período / Rango de Fechas</label>
-        <input id="rep-period" type="hidden" value="month" />
-        <input id="rep-date-from" type="hidden" value="" />
-        <input id="rep-date-to" type="hidden" value="" />
-
-        <div class="date-picker-wrap">
-          <button id="date-picker-trigger" class="date-picker-trigger" type="button" aria-expanded="false" aria-controls="date-picker-popover">
-            <span aria-hidden="true">📅</span>
-            <span id="date-picker-label" class="mono">Seleccionar período</span>
-            <span class="date-picker-caret" aria-hidden="true">▾</span>
-          </button>
-
-          <div id="date-picker-popover" class="date-picker-popover" role="dialog" aria-label="Selector de rango de fechas" hidden>
-            <div class="dp-presets">
-              <button type="button" class="dp-preset" data-preset="day">Día (Hoy)</button>
-              <button type="button" class="dp-preset" data-preset="week">Semana (Últimos 7 días)</button>
-              <button type="button" class="dp-preset active" data-preset="month">Mes (Últimos 30 días)</button>
-              <button type="button" class="dp-preset" data-preset="custom">Rango personalizado</button>
+          <div id="pr-status-area" class="list" hidden>
+            <div>
+              HTTP <span id="pr-http-code" class="badge badge-active">—</span>
+              <span id="pr-e2e-display" class="mono"></span>
             </div>
-            <div class="dp-calendar">
-              <div class="dp-cal-header">
-                <button type="button" id="dp-prev" class="dp-nav" aria-label="Mes anterior">◀</button>
-                <span id="dp-month-title" class="dp-month-title">—</span>
-                <button type="button" id="dp-next" class="dp-nav" aria-label="Mes siguiente">▶</button>
-              </div>
-              <div class="dp-weekdays">
-                <span>Lu</span><span>Ma</span><span>Mi</span><span>Ju</span><span>Vi</span><span>Sá</span><span>Do</span>
-              </div>
-              <div id="dp-days" class="dp-days"></div>
-              <div class="dp-footer">
-                <span id="dp-selection-hint" class="muted mono"></span>
-                <div class="dp-footer-btns">
-                  <button type="button" id="dp-close" class="btn-secondary">Cerrar</button>
-                  <button type="button" id="dp-apply">Aplicar</button>
-                </div>
-              </div>
+            <div class="btn-row">
+              <button id="copy-id-btn" class="btn-secondary" type="button">Copiar ID</button>
+              <button id="copy-json-btn" class="btn-secondary" type="button">Copiar JSON</button>
             </div>
+            <pre id="pr-response-json" class="response-box mono"></pre>
           </div>
-        </div>
 
-        <div class="btn-row" style="margin-top:12px;">
-          <button id="rep-export" type="button">Previsualizar</button>
-          <button id="refresh-reports-btn" class="btn-secondary" type="button">Descargar Reporte</button>
-        </div>
-        <div id="rep-output" class="list mono"></div>
-        <div id="reports-status" class="row muted">Sin consultar aún.</div>
-        <pre id="rep-preview-json" class="response-box mono" hidden></pre>
-      </section>
+          <div id="pr-list" class="list"></div>
+        </section>
 
-      <section class="card card-span-2" id="historial">
+        <section class="card" id="verificar-pago">
+          <h2>Verificar Pago Recibido <span class="badge badge-active">tx_hash</span></h2>
+          <div class="stepper" aria-label="Progreso de verificación">
+            <span id="vstep-1" class="step-item active">1. Solicitud (PENDING)</span>
+            <span class="step-arrow">→</span>
+            <span id="vstep-2" class="step-item">2. Hash en cadena</span>
+            <span class="step-arrow">→</span>
+            <span id="vstep-3" class="step-item">3. Verificado (VERIFIED)</span>
+          </div>
+          <form id="verify-form">
+            <label for="verify-e2e">end_to_end_id</label>
+            <input id="verify-e2e" class="mono" type="text" placeholder="Ej. E2E-..." required />
+
+            <label for="verify-meta">Red / Activo / Importe</label>
+            <input id="verify-meta" class="mono" type="text" placeholder="Selecciona una fila PENDING" readonly />
+
+            <label for="verify-tx-hash">Hash / Firma de transacción (tx_hash)</label>
+            <input id="verify-tx-hash" class="mono" type="text" placeholder="Pega el tx_hash en cadena" required />
+
+            <button type="submit">Verificar Pago en Cadena</button>
+          </form>
+
+          <div id="verify-status-area" class="list" hidden>
+            <div>
+              HTTP <span id="verify-http-code" class="badge badge-active">—</span>
+              <span id="verify-result-label" class="mono"></span>
+            </div>
+            <pre id="verify-response-json" class="response-box mono"></pre>
+          </div>
+        </section>
+      </div>
+
+      <section class="card" id="historial" style="margin-top:20px;">
         <div class="history-toolbar">
           <h2 style="margin:0;">Historial Reciente de Solicitudes <span class="badge badge-active">GET /v1/payment-requests</span></h2>
           <button id="refresh-history-btn" class="btn-secondary" type="button">Actualizar historial</button>
@@ -318,7 +211,155 @@
           </table>
         </div>
       </section>
-    </div>
+    </section>
+
+    <!-- VISTA: WEBHOOKS -->
+    <section class="view" id="view-webhooks" data-view="webhooks" hidden>
+      <section class="card" id="webhooks">
+        <h2>Webhooks <span class="badge badge-active">HMAC-SHA256</span></h2>
+        <form id="webhook-form" class="single-col-form">
+          <label for="wh-url">URL Endpoint (prueba local)</label>
+          <input id="wh-url" class="mono" type="url" placeholder="https://webhook.ejemplo.local/rielx" required />
+
+          <label for="wh-event">Evento</label>
+          <select id="wh-event">
+            <option value="payment.verified">payment.verified</option>
+          </select>
+
+          <button type="submit">Registrar Endpoint</button>
+        </form>
+        <div class="list">
+          <div class="row">
+            <div>Rotación: <span class="badge badge-active">active_secret</span> + <span class="badge badge-planned">previous_secret</span></div>
+            <div class="muted" style="margin-top:4px;">Reintentos auditados conservando <span class="mono">event_id</span> y payload original.</div>
+          </div>
+          <div class="btn-row">
+            <button id="refresh-webhooks-btn" class="btn-secondary" type="button">Endpoints</button>
+            <button id="refresh-deliveries-btn" class="btn-secondary" type="button">Entregas</button>
+          </div>
+          <div id="webhooks-status" class="row muted">Sin consultar aún.</div>
+          <div id="deliveries-list" class="list"></div>
+          <pre id="webhook-json" class="response-box response-box-tall mono" hidden></pre>
+        </div>
+      </section>
+    </section>
+
+    <!-- VISTA: CONCILIACIÓN -->
+    <section class="view" id="view-conciliacion" data-view="conciliacion" hidden>
+      <section class="card" id="conciliacion">
+        <h2>Conciliación de Solo Lectura <span class="badge badge-planned">Read-Only</span></h2>
+        <div class="list">
+          <div class="row">
+            Estados: <span class="mono">OPEN | UNDER_REVIEW | RESOLVED | REJECTED</span>
+          </div>
+          <div class="row muted">
+            Detecta y reporta discrepancias sin modificar pagos, comisiones ni registros contables.
+          </div>
+          <button id="refresh-recon-btn" class="btn-secondary" type="button" style="max-width:340px;">Consultar GET /v1/reconciliation/discrepancies</button>
+          <div id="recon-status" class="row muted">Sin consultar aún.</div>
+          <div id="recon-list" class="list"></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- VISTA: REPORTES -->
+    <section class="view" id="view-reportes" data-view="reportes" hidden>
+      <section class="card" id="reportes">
+        <h2>Centro de Reportes <span class="badge badge-active">13 Categorías</span></h2>
+        <div class="single-col-form">
+          <label for="rep-category">Categoría</label>
+          <select id="rep-category">
+            <option value="PAYMENTS_RECEIVED">PAYMENTS_RECEIVED</option>
+            <option value="PAYMENTS_VERIFIED">PAYMENTS_VERIFIED</option>
+            <option value="PARTIAL_PAYMENTS">PARTIAL_PAYMENTS</option>
+            <option value="OVERPAID_PAYMENTS">OVERPAID_PAYMENTS</option>
+            <option value="LATE_PAYMENTS">LATE_PAYMENTS</option>
+            <option value="FEES">FEES</option>
+            <option value="PENDING_REQUESTS">PENDING_REQUESTS</option>
+            <option value="EXPIRED_REQUESTS">EXPIRED_REQUESTS</option>
+            <option value="CANCELLED_REQUESTS">CANCELLED_REQUESTS</option>
+            <option value="UNASSOCIATED_PAYMENTS">UNASSOCIATED_PAYMENTS</option>
+            <option value="DISCREPANCIES">DISCREPANCIES</option>
+            <option value="RECONCILIATIONS">RECONCILIATIONS</option>
+            <option value="NOTIFICATIONS">NOTIFICATIONS</option>
+          </select>
+
+          <label for="rep-format">Formato de Exportación</label>
+          <select id="rep-format">
+            <option value="JSON">JSON</option>
+            <option value="CSV">CSV</option>
+            <option value="TXT">TXT</option>
+            <option value="PDF">PDF</option>
+          </select>
+
+          <label for="date-picker-trigger">Período / Rango de Fechas</label>
+          <input id="rep-period" type="hidden" value="month" />
+          <input id="rep-date-from" type="hidden" value="" />
+          <input id="rep-date-to" type="hidden" value="" />
+
+          <div class="date-picker-wrap">
+            <button id="date-picker-trigger" class="date-picker-trigger" type="button" aria-expanded="false" aria-controls="date-picker-popover">
+              <span aria-hidden="true">📅</span>
+              <span id="date-picker-label" class="mono">Seleccionar período</span>
+              <span class="date-picker-caret" aria-hidden="true">▾</span>
+            </button>
+
+            <div id="date-picker-popover" class="date-picker-popover" role="dialog" aria-label="Selector de rango de fechas" hidden>
+              <div class="dp-presets">
+                <button type="button" class="dp-preset" data-preset="day">Día (Hoy)</button>
+                <button type="button" class="dp-preset" data-preset="week">Semana (Últimos 7 días)</button>
+                <button type="button" class="dp-preset active" data-preset="month">Mes (Últimos 30 días)</button>
+                <button type="button" class="dp-preset" data-preset="custom">Rango personalizado</button>
+              </div>
+              <div class="dp-calendar">
+                <div class="dp-cal-header">
+                  <button type="button" id="dp-prev" class="dp-nav" aria-label="Mes anterior">◀</button>
+                  <span id="dp-month-title" class="dp-month-title">—</span>
+                  <button type="button" id="dp-next" class="dp-nav" aria-label="Mes siguiente">▶</button>
+                </div>
+                <div class="dp-weekdays">
+                  <span>Lu</span><span>Ma</span><span>Mi</span><span>Ju</span><span>Vi</span><span>Sá</span><span>Do</span>
+                </div>
+                <div id="dp-days" class="dp-days"></div>
+                <div class="dp-footer">
+                  <span id="dp-selection-hint" class="muted mono"></span>
+                  <div class="dp-footer-btns">
+                    <button type="button" id="dp-close" class="btn-secondary">Cerrar</button>
+                    <button type="button" id="dp-apply">Aplicar</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="btn-row" style="margin-top:14px;">
+            <button id="rep-export" type="button">Previsualizar</button>
+            <button id="refresh-reports-btn" class="btn-secondary" type="button">Descargar Reporte</button>
+          </div>
+        </div>
+        <div id="rep-output" class="list mono"></div>
+        <div id="reports-status" class="row muted">Sin consultar aún.</div>
+        <pre id="rep-preview-json" class="response-box response-box-tall mono" hidden></pre>
+      </section>
+    </section>
+
+    <!-- VISTA: CONEXIÓN API -->
+    <section class="view" id="view-conexion-api" data-view="conexion-api" hidden>
+      <section class="card" id="conexion-api">
+        <h2>Conexión API Local <span class="badge badge-planned">En memoria</span></h2>
+        <div class="single-col-form">
+          <label for="api-base">URL Base API V1</label>
+          <input id="api-base" class="mono" type="text" value="http://127.0.0.1:8080" />
+
+          <label for="api-key">X-Rielx-Key (solo en memoria)</label>
+          <input id="api-key" class="mono" type="text" placeholder="Ej. dev_local_key" autocomplete="off" />
+
+          <label for="hmac-secret">Secreto HMAC (solo en memoria)</label>
+          <input id="hmac-secret" class="mono" type="password" placeholder="Ingresa tu secreto de prueba" autocomplete="off" />
+          <p class="muted">La firma HMAC-SHA256 se calcula en el navegador con Web Crypto API. Ningún secreto se guarda en disco.</p>
+        </div>
+      </section>
+    </section>
   </main>
 
   <script src="app.js"></script>

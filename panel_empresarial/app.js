@@ -158,11 +158,49 @@
 
   prNetwork.addEventListener("change", syncAssetsForNetwork);
 
+  const navLinks = Array.from(document.querySelectorAll(".sidebar-nav a[data-view]"));
+  const quickLinks = Array.from(document.querySelectorAll("[data-nav-view]"));
+  const viewSections = Array.from(document.querySelectorAll(".view[data-view]"));
+  const VALID_VIEWS = new Set(viewSections.map((el) => el.dataset.view));
+
+  function switchView(viewName, updateHash = true) {
+    const target = VALID_VIEWS.has(viewName) ? viewName : "resumen";
+    viewSections.forEach((sec) => {
+      sec.hidden = sec.dataset.view !== target;
+    });
+    navLinks.forEach((link) => {
+      link.classList.toggle("active", link.dataset.view === target);
+    });
+    if (updateHash && window.location.hash !== `#${target}`) {
+      history.replaceState(null, "", `#${target}`);
+    }
+  }
+
+  navLinks.forEach((link) => {
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      switchView(link.dataset.view);
+    });
+  });
+
+  quickLinks.forEach((link) => {
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      switchView(link.dataset.navView);
+    });
+  });
+
+  window.addEventListener("hashchange", () => {
+    switchView(window.location.hash.replace(/^#/, ""), false);
+  });
+
+  switchView(window.location.hash.replace(/^#/, "") || "resumen", false);
+
   envSelector.addEventListener("change", () => {
     const label =
       envSelector.value === "sandbox"
-        ? "Sandbox (XRPL Testnet)"
-        : "Development (XRPL Testnet)";
+        ? "Sandbox (Multi-Network Testnet)"
+        : "Development (Multi-Network Testnet)";
     envBanner.innerHTML =
       `Entorno activo: <strong>${label}</strong> — Arquitectura <strong>no custodial</strong> (no procesa Mainnet).`;
   });
@@ -626,6 +664,7 @@
   }
 
   function preloadVerifyCard(item) {
+    switchView("solicitudes");
     verifyE2eInput.value = item.end_to_end_id || item.id || "";
     verifyMetaInput.value = `${item.network || "—"} / ${item.symbol || item.asset || "—"} · ${item.amount != null ? item.amount : "—"}`;
     verifyTxHashInput.value = "";
