@@ -12,16 +12,14 @@ from flask import Flask, jsonify, request
 
 from asset_catalog import AssetCatalogError, get_asset_spec, validate_amount
 from enterprise_auth import (
+    CREATE_PAYMENT_REQUEST_ROLES,
     ApiKeyRecord,
+    InMemoryReplayCache,
+    ReplayCacheProtocol,
     error_response,
-    is_role_allowed,
-    verify_hmac_request,
+    require_v1_auth,
 )
 from enterprise_v1_store import EnterpriseStoreProtocol
-
-CREATE_PAYMENT_REQUEST_ROLES: frozenset[str] = frozenset(
-    {"OWNER", "ADMIN", "FINANCE", "DEVELOPER"}
-)
 
 
 class InMemoryEnterpriseStore:
@@ -81,9 +79,14 @@ def create_enterprise_v1_app(
     key_lookup: Callable[[str], ApiKeyRecord | None],
     store: EnterpriseStoreProtocol | None = None,
     clock_utc: Callable[[], datetime] | None = None,
+    replay_cache: ReplayCacheProtocol | None = None,
+    require_nonce: bool = False,
 ) -> Flask:
     app = Flask(__name__)
     enterprise_store = store if store is not None else InMemoryEnterpriseStore()
+    active_replay_cache = (
+        replay_cache if replay_cache is not None else InMemoryReplayCache()
+    )
 
     def now_utc() -> datetime:
         if clock_utc is not None:
@@ -93,36 +96,16 @@ def create_enterprise_v1_app(
     @app.post("/v1/payment-requests")
     def create_payment_request():
         req_id = str(uuid.uuid4())
-        key_id = request.headers.get("X-Rielx-Key", "").strip()
-        timestamp = request.headers.get("X-Rielx-Timestamp")
-        signature = request.headers.get("X-Rielx-Signature")
-        raw_body = request.get_data()
-
-        key_record = key_lookup(key_id) if key_id else None
-        ok, auth_reason = verify_hmac_request(
-            key_record=key_record,
-            timestamp=timestamp,
-            signature=signature,
-            method=request.method,
-            path=request.path,
-            body=raw_body,
+        key_record, auth_err = require_v1_auth(
+            key_lookup=key_lookup,
+            allowed_roles=CREATE_PAYMENT_REQUEST_ROLES,
             now_seconds=int(now_utc().timestamp()),
+            replay_cache=active_replay_cache,
+            require_nonce=require_nonce,
+            request_id=req_id,
         )
-        if not ok or key_record is None:
-            return error_response(
-                "UNAUTHORIZED",
-                auth_reason,
-                status_code=401,
-                request_id=req_id,
-            )
-
-        if not is_role_allowed(key_record.role, CREATE_PAYMENT_REQUEST_ROLES):
-            return error_response(
-                "FORBIDDEN",
-                f"Rol {key_record.role} no autorizado para crear solicitudes",
-                status_code=403,
-                request_id=req_id,
-            )
+        if auth_err is not None or key_record is None:
+            return auth_err
 
         idem_key = request.headers.get("Idempotency-Key", "").strip()
         if not idem_key:

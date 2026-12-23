@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 import time
+import uuid
 
 import pytest
 
@@ -25,11 +26,13 @@ def _lookup(key_id: str):
 def _signed_headers(method: str, path: str, body: dict, idem_key: str | None = None) -> dict[str, str]:
     raw = json.dumps(body).encode("utf-8")
     ts = str(int(time.time()))
-    sig = compute_hmac_signature(SECRET, ts, method, path, raw)
+    nonce = f"n_{uuid.uuid4().hex}"
+    sig = compute_hmac_signature(SECRET, ts, method, path, raw, nonce=nonce)
     headers = {
         "Content-Type": "application/json",
         "X-Rielx-Key": KEY_ID,
         "X-Rielx-Timestamp": ts,
+        "X-Rielx-Nonce": nonce,
         "X-Rielx-Signature": sig,
     }
     if idem_key:
@@ -209,8 +212,12 @@ def test_dev_server_ethereum_create_and_verify_flow():
     assert created["asset_id"] == "ethereum:ETH:native"
     e2e = created["end_to_end_id"]
 
-    # Replay idempotente -> 200
-    r_200 = client.post("/v1/payment-requests", data=json.dumps(eth_body), headers=headers)
+    # Replay idempotente -> 200 (headers HMAC/nonce frescos)
+    r_200 = client.post(
+        "/v1/payment-requests",
+        data=json.dumps(eth_body),
+        headers=_signed_headers("POST", "/v1/payment-requests", eth_body, "idem-eth-1"),
+    )
     assert r_200.status_code == 200
     assert r_200.get_json()["data"]["id"] == created["id"]
 

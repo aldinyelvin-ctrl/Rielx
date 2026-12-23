@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import os
 import secrets
 import time
@@ -22,16 +23,21 @@ from typing import Callable
 from flask import Flask, Response, jsonify, request, send_from_directory
 
 from enterprise_auth import (
+    CREATE_PAYMENT_REQUEST_ROLES,
+    READ_V1_ROLES,
+    WRITE_WEBHOOK_ROLES,
     ApiKeyRecord,
+    InMemoryReplayCache,
+    ReplayCacheProtocol,
     error_response,
-    is_role_allowed,
-    verify_hmac_request,
+    require_v1_auth,
 )
 from enterprise_v1_api import (
-    CREATE_PAYMENT_REQUEST_ROLES,
     InMemoryEnterpriseStore,
     create_enterprise_v1_app,
 )
+
+logger = logging.getLogger(__name__)
 from blockchain_adapter_contract import BlockchainAdapterProtocol
 from ethereum_adapter import EthereumAdapter, EthereumAdapterError
 from solana_adapter import SolanaAdapter, SolanaAdapterError
@@ -56,7 +62,7 @@ ALLOWED_LOCAL_ORIGINS: frozenset[str] = frozenset(
 ALLOWED_METHODS = "GET, POST, OPTIONS"
 ALLOWED_HEADERS = (
     "Content-Type, Idempotency-Key, X-Rielx-Key, "
-    "X-Rielx-Timestamp, X-Rielx-Signature"
+    "X-Rielx-Timestamp, X-Rielx-Nonce, X-Rielx-Signature"
 )
 
 
@@ -92,6 +98,8 @@ def create_dev_app(
     allowed_origins: frozenset[str] = ALLOWED_LOCAL_ORIGINS,
     adapters: dict[str, BlockchainAdapterProtocol] | None = None,
     webhook_sender: Callable[[str, dict[str, str], bytes], int] | None = None,
+    replay_cache: ReplayCacheProtocol | None = None,
+    require_nonce: bool | None = None,
 ) -> Flask:
     """Crea la app local de integración Panel <-> Enterprise V1."""
     resolved_env = (
@@ -101,6 +109,15 @@ def create_dev_app(
         raise ValueError(
             f"dev_server.py solo está permitido en development o sandbox, no en {resolved_env}"
         )
+
+    resolved_replay_cache = (
+        replay_cache if replay_cache is not None else InMemoryReplayCache()
+    )
+    resolved_require_nonce = (
+        (resolved_env in ("sandbox", "production"))
+        if require_nonce is None
+        else require_nonce
+    )
 
     store = InMemoryEnterpriseStore()
     webhook_endpoints: dict[str, dict] = {}
@@ -168,9 +185,15 @@ def create_dev_app(
                     else:
                         delivery_status = "RETRYABLE"
                         error_detail = f"HTTP {http_status}"
-                except Exception as exc:
+                except Exception:
+                    logger.warning(
+                        "Error enviando webhook [endpoint_id=%s event_id=%s]",
+                        ep_id,
+                        delivery.event_id,
+                        exc_info=True,
+                    )
                     delivery_status = "RETRYABLE"
-                    error_detail = str(exc)
+                    error_detail = "DELIVERY_ERROR"
             else:
                 delivery_status = "RECORDED_LOCAL"
 
@@ -185,7 +208,6 @@ def create_dev_app(
                     "http_status": http_status,
                     "attempt": delivery.attempt,
                     "timestamp": ts_str,
-                    "signature": sig,
                     "error": error_detail,
                     "payload": event_payload,
                 }
@@ -218,7 +240,12 @@ def create_dev_app(
     else:
         resolved_lookup = key_lookup
 
-    app = create_enterprise_v1_app(key_lookup=resolved_lookup, store=store)
+    app = create_enterprise_v1_app(
+        key_lookup=resolved_lookup,
+        store=store,
+        replay_cache=resolved_replay_cache,
+        require_nonce=resolved_require_nonce,
+    )
     app.config["RIELX_ENV"] = resolved_env
 
     _apply_local_cors(app, allowed_origins)
@@ -248,34 +275,31 @@ def create_dev_app(
     # --- Endpoints locales de lectura alineados con openapi_v1.json ---
     @app.get("/v1/payment-requests")
     def list_payment_requests():
-        items = list(store.payment_requests.values())
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=READ_V1_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
+        items = [
+            rec
+            for rec in store.payment_requests.values()
+            if rec.get("tenant_id") == key_record.tenant_id
+        ]
         return jsonify({"success": True, "data": items}), 200
 
     @app.post("/v1/payment-requests/<end_to_end_id>/verify")
     def verify_payment_request(end_to_end_id: str):
-        key_id = request.headers.get("X-Rielx-Key", "").strip()
-        timestamp = request.headers.get("X-Rielx-Timestamp")
-        signature = request.headers.get("X-Rielx-Signature")
-        raw_body = request.get_data()
-
-        key_record = resolved_lookup(key_id) if key_id else None
-        ok, auth_reason = verify_hmac_request(
-            key_record=key_record,
-            timestamp=timestamp,
-            signature=signature,
-            method=request.method,
-            path=request.path,
-            body=raw_body,
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=CREATE_PAYMENT_REQUEST_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
         )
-        if not ok or key_record is None:
-            return error_response("UNAUTHORIZED", auth_reason, status_code=401)
-
-        if not is_role_allowed(key_record.role, CREATE_PAYMENT_REQUEST_ROLES):
-            return error_response(
-                "FORBIDDEN",
-                f"Rol {key_record.role} no autorizado para verificar pagos",
-                status_code=403,
-            )
+        if auth_err is not None or key_record is None:
+            return auth_err
 
         target = None
         for rec in store.payment_requests.values():
@@ -342,10 +366,16 @@ def create_dev_app(
                 status_code=422,
                 details={"network": network, "tx_hash": tx_hash},
             )
-        except Exception as exc:
+        except Exception:
+            logger.warning(
+                "Error inesperado verificando transacción [network=%s end_to_end_id=%s]",
+                network,
+                target.get("end_to_end_id"),
+                exc_info=True,
+            )
             return error_response(
                 "VERIFICATION_ERROR",
-                str(exc),
+                "Error interno al verificar la transacción",
                 status_code=503,
                 details={"network": network, "tx_hash": tx_hash},
             )
@@ -423,29 +453,14 @@ def create_dev_app(
 
     @app.post("/v1/webhook-endpoints")
     def create_webhook_endpoint():
-        key_id = request.headers.get("X-Rielx-Key", "").strip()
-        timestamp = request.headers.get("X-Rielx-Timestamp")
-        signature = request.headers.get("X-Rielx-Signature")
-        raw_body = request.get_data()
-
-        key_record = resolved_lookup(key_id) if key_id else None
-        ok, auth_reason = verify_hmac_request(
-            key_record=key_record,
-            timestamp=timestamp,
-            signature=signature,
-            method=request.method,
-            path=request.path,
-            body=raw_body,
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=WRITE_WEBHOOK_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
         )
-        if not ok or key_record is None:
-            return error_response("UNAUTHORIZED", auth_reason, status_code=401)
-
-        if not is_role_allowed(key_record.role, CREATE_PAYMENT_REQUEST_ROLES):
-            return error_response(
-                "FORBIDDEN",
-                f"Rol {key_record.role} no autorizado para administrar webhooks",
-                status_code=403,
-            )
+        if auth_err is not None or key_record is None:
+            return auth_err
 
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
@@ -499,34 +514,48 @@ def create_dev_app(
 
     @app.get("/v1/webhook-endpoints")
     def list_webhook_endpoints():
-        key_id = request.headers.get("X-Rielx-Key", "").strip()
-        key_record = resolved_lookup(key_id) if key_id else None
-        if key_record is not None:
-            items = [
-                ep
-                for ep in webhook_endpoints.values()
-                if ep["tenant_id"] == key_record.tenant_id
-            ]
-        else:
-            items = list(webhook_endpoints.values())
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=READ_V1_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
+        items = [
+            ep
+            for ep in webhook_endpoints.values()
+            if ep.get("tenant_id") == key_record.tenant_id
+        ]
         return jsonify({"success": True, "data": items}), 200
 
     @app.get("/v1/webhook-deliveries")
     def list_webhook_deliveries():
-        key_id = request.headers.get("X-Rielx-Key", "").strip()
-        key_record = resolved_lookup(key_id) if key_id else None
-        if key_record is not None:
-            items = [
-                d
-                for d in webhook_deliveries
-                if d["tenant_id"] == key_record.tenant_id
-            ]
-        else:
-            items = list(webhook_deliveries)
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=READ_V1_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
+        items = [
+            {k: v for k, v in d.items() if k != "signature"}
+            for d in webhook_deliveries
+            if d.get("tenant_id") == key_record.tenant_id
+        ]
         return jsonify({"success": True, "data": items}), 200
 
     @app.get("/v1/reconciliation/runs")
     def list_reconciliation_runs():
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=READ_V1_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
         return jsonify({"success": True, "data": []}), 200
 
     def _parse_iso_date(raw: str | None) -> date | None:
@@ -553,30 +582,33 @@ def create_dev_app(
 
     @app.get("/v1/reconciliation/discrepancies")
     def list_reconciliation_discrepancies():
-        key_id = request.headers.get("X-Rielx-Key", "").strip()
-        timestamp = request.headers.get("X-Rielx-Timestamp")
-        signature = request.headers.get("X-Rielx-Signature")
-        key_record = resolved_lookup(key_id) if key_id else None
-        ok, auth_reason = verify_hmac_request(
-            key_record=key_record,
-            timestamp=timestamp,
-            signature=signature,
-            method=request.method,
-            path=request.path,
-            body=b"",
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=READ_V1_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
         )
-        if not ok or key_record is None:
-            return error_response("UNAUTHORIZED", auth_reason, status_code=401)
+        if auth_err is not None or key_record is None:
+            return auth_err
 
         items = [
             d
             for d in reconciliation_discrepancies
-            if d["tenant_id"] == key_record.tenant_id
+            if d.get("tenant_id") == key_record.tenant_id
         ]
         return jsonify({"success": True, "count": len(items), "data": items}), 200
 
     @app.get("/v1/reports")
     def list_reports():
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=READ_V1_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
+
         category = (request.args.get("category") or "PAYMENTS_RECEIVED").strip().upper()
         fmt = (request.args.get("format") or "json").strip().lower()
         period = (request.args.get("period") or "month").strip().lower()
@@ -618,19 +650,37 @@ def create_dev_app(
                 )
 
         if category in ("DISCREPANCIES", "RECONCILIATION_DISCREPANCIES"):
-            source_rows = list(reconciliation_discrepancies)
+            source_rows = [
+                r
+                for r in reconciliation_discrepancies
+                if r.get("tenant_id") == key_record.tenant_id
+            ]
         elif category in ("NOTIFICATIONS", "WEBHOOK_DELIVERIES"):
-            source_rows = list(webhook_deliveries)
+            source_rows = [
+                {k: v for k, v in r.items() if k != "signature"}
+                for r in webhook_deliveries
+                if r.get("tenant_id") == key_record.tenant_id
+            ]
         elif category == "PAYMENTS_VERIFIED":
             source_rows = [
-                r for r in store.payment_requests.values() if r.get("status") == "VERIFIED"
+                r
+                for r in store.payment_requests.values()
+                if r.get("tenant_id") == key_record.tenant_id
+                and r.get("status") == "VERIFIED"
             ]
         elif category == "PENDING_REQUESTS":
             source_rows = [
-                r for r in store.payment_requests.values() if r.get("status") == "PENDING"
+                r
+                for r in store.payment_requests.values()
+                if r.get("tenant_id") == key_record.tenant_id
+                and r.get("status") == "PENDING"
             ]
         else:
-            source_rows = list(store.payment_requests.values())
+            source_rows = [
+                r
+                for r in store.payment_requests.values()
+                if r.get("tenant_id") == key_record.tenant_id
+            ]
 
         filtered: list[dict] = []
         for row in source_rows:

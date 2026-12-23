@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 import time
+import uuid
 
 import pytest
 
@@ -22,16 +23,31 @@ def _make_key_lookup():
     return keys, keys.get
 
 
-def _signed_headers(key_id: str, secret: str, raw_body: bytes, idem_key: str) -> dict[str, str]:
+def _signed_headers(
+    key_id: str,
+    secret: str,
+    raw_body: bytes,
+    idem_key: str | None = None,
+    *,
+    method: str = "POST",
+    path: str = "/v1/payment-requests",
+    query_string: str = "",
+) -> dict[str, str]:
     ts = str(int(time.time()))
-    sig = compute_hmac_signature(secret, ts, "POST", "/v1/payment-requests", raw_body)
-    return {
+    nonce = f"n_{uuid.uuid4().hex}"
+    sig = compute_hmac_signature(
+        secret, ts, method, path, raw_body, query_string=query_string, nonce=nonce
+    )
+    headers = {
         "Content-Type": "application/json",
         "X-Rielx-Key": key_id,
         "X-Rielx-Timestamp": ts,
+        "X-Rielx-Nonce": nonce,
         "X-Rielx-Signature": sig,
-        "Idempotency-Key": idem_key,
     }
+    if idem_key is not None:
+        headers["Idempotency-Key"] = idem_key
+    return headers
 
 
 def test_dev_server_blocks_production_env():
@@ -73,24 +89,31 @@ def test_dev_server_serves_panel_and_read_only_endpoints():
         "/v1/reconciliation/runs",
         "/v1/reports",
     ):
-        resp = client.get(path)
+        resp = client.get(
+            path,
+            headers=_signed_headers(
+                "test_local_key",
+                "ephemeral_test_secret_only",
+                b"",
+                method="GET",
+                path=path,
+            ),
+        )
         assert resp.status_code == 200
         body = resp.get_json()
         assert body["success"] is True
         assert body["data"] == []
 
     # /v1/reconciliation/discrepancies exige firma HMAC
-    ts = str(int(time.time()))
-    sig = compute_hmac_signature(
-        "ephemeral_test_secret_only", ts, "GET", "/v1/reconciliation/discrepancies", b""
-    )
     disc_resp = client.get(
         "/v1/reconciliation/discrepancies",
-        headers={
-            "X-Rielx-Key": "test_local_key",
-            "X-Rielx-Timestamp": ts,
-            "X-Rielx-Signature": sig,
-        },
+        headers=_signed_headers(
+            "test_local_key",
+            "ephemeral_test_secret_only",
+            b"",
+            method="GET",
+            path="/v1/reconciliation/discrepancies",
+        ),
     )
     assert disc_resp.status_code == 200
     assert disc_resp.get_json()["data"] == []
@@ -119,8 +142,12 @@ def test_dev_server_payment_request_flow_201_200_409_422():
     assert created["amount"] == "25.500000"
     assert created["end_to_end_id"].startswith("E2E-")
 
-    # Replay idempotente -> 200
-    res_200 = client.post("/v1/payment-requests", data=raw, headers=headers)
+    # Replay idempotente -> 200 (con headers HMAC/nonce frescos)
+    res_200 = client.post(
+        "/v1/payment-requests",
+        data=raw,
+        headers=_signed_headers("test_local_key", secret, raw, "idem-int-1"),
+    )
     assert res_200.status_code == 200
     assert res_200.get_json()["data"]["id"] == created["id"]
 

@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 import time
+import uuid
 
 from blockchain_adapter_contract import (
     MultiProviderVerificationResult,
@@ -23,16 +24,19 @@ def _lookup(key_id: str):
     return None
 
 
-def _sign(method: str, path: str, body: dict, idem_key: str | None = None) -> dict[str, str]:
-    raw = json.dumps(body).encode("utf-8")
+def _sign(method: str, path: str, body: dict | None = None, idem_key: str | None = None) -> dict[str, str]:
+    raw = b"" if body is None else json.dumps(body).encode("utf-8")
     ts = str(int(time.time()))
-    sig = compute_hmac_signature(SECRET, ts, method, path, raw)
+    nonce = f"n_{uuid.uuid4().hex}"
+    sig = compute_hmac_signature(SECRET, ts, method, path, raw, nonce=nonce)
     headers = {
-        "Content-Type": "application/json",
         "X-Rielx-Key": KEY_ID,
         "X-Rielx-Timestamp": ts,
+        "X-Rielx-Nonce": nonce,
         "X-Rielx-Signature": sig,
     }
+    if body is not None:
+        headers["Content-Type"] = "application/json"
     if idem_key:
         headers["Idempotency-Key"] = idem_key
     return headers
@@ -186,5 +190,8 @@ def test_verify_errors_preserve_pending_status():
     assert r_short.get_json()["error"]["code"] == "AMOUNT_MISMATCH"
 
     # Solicitud permanece en PENDING
-    listed = client.get("/v1/payment-requests").get_json()["data"]
+    listed = client.get(
+        "/v1/payment-requests",
+        headers=_sign("GET", "/v1/payment-requests"),
+    ).get_json()["data"]
     assert listed[0]["status"] == "PENDING"

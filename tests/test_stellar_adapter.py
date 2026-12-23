@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import json
+import uuid
 
 import pytest
 
@@ -20,13 +21,15 @@ KEYS = {
 def _signed_headers(body: dict, idem_key: str) -> dict[str, str]:
     raw = json.dumps(body).encode("utf-8")
     ts = str(int(FIXED_NOW.timestamp()))
+    nonce = f"n_{uuid.uuid4().hex}"
     sig = compute_hmac_signature(
-        KEYS["key_dev"].secret, ts, "POST", "/v1/payment-requests", raw
+        KEYS["key_dev"].secret, ts, "POST", "/v1/payment-requests", raw, nonce=nonce
     )
     return {
         "Content-Type": "application/json",
         "X-Rielx-Key": "key_dev",
         "X-Rielx-Timestamp": ts,
+        "X-Rielx-Nonce": nonce,
         "X-Rielx-Signature": sig,
         "Idempotency-Key": idem_key,
     }
@@ -161,9 +164,11 @@ def test_enterprise_v1_stellar_flow_without_breaking_xrpl():
     assert created["amount"] == "42.1234567"
     assert created["non_custodial"] is True
 
-    # Replay idempotente -> 200
+    # Replay idempotente -> 200 (headers HMAC/nonce frescos)
     res_200 = client.post(
-        "/v1/payment-requests", data=json.dumps(stellar_body), headers=headers
+        "/v1/payment-requests",
+        data=json.dumps(stellar_body),
+        headers=_signed_headers(stellar_body, "idem-xlm-1"),
     )
     assert res_200.status_code == 200
     assert res_200.get_json()["data"]["id"] == created["id"]

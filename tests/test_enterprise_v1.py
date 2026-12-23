@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import json
+import uuid
 
 from enterprise_auth import ApiKeyRecord, compute_hmac_signature
 from enterprise_v1_api import create_enterprise_v1_app
@@ -17,13 +18,15 @@ KEYS = {
 def _signed_headers(key_id: str, body: dict, idem_key: str = "idem-1") -> dict[str, str]:
     raw = json.dumps(body).encode("utf-8")
     ts = str(int(FIXED_NOW.timestamp()))
+    nonce = f"n_{uuid.uuid4().hex}"
     sig = compute_hmac_signature(
-        KEYS[key_id].secret, ts, "POST", "/v1/payment-requests", raw
+        KEYS[key_id].secret, ts, "POST", "/v1/payment-requests", raw, nonce=nonce
     )
     return {
         "Content-Type": "application/json",
         "X-Rielx-Key": key_id,
         "X-Rielx-Timestamp": ts,
+        "X-Rielx-Nonce": nonce,
         "X-Rielx-Signature": sig,
         "Idempotency-Key": idem_key,
     }
@@ -83,8 +86,12 @@ def test_enterprise_v1_idempotency_201_200_409():
     assert data1["non_custodial"] is True
     assert data1["end_to_end_id"].startswith("E2E-")
 
-    # Misma clave + mismo payload -> 200 con resultado original
-    res2 = client.post("/v1/payment-requests", data=json.dumps(body), headers=headers)
+    # Misma clave + mismo payload -> 200 con resultado original (headers HMAC/nonce frescos)
+    res2 = client.post(
+        "/v1/payment-requests",
+        data=json.dumps(body),
+        headers=_signed_headers("key_dev", body, idem_key="idem-abc"),
+    )
     assert res2.status_code == 200
     assert res2.get_json()["data"]["id"] == data1["id"]
 

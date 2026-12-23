@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 import time
+import uuid
 
 from dev_server import create_dev_app
 from enterprise_auth import ApiKeyRecord, compute_hmac_signature
@@ -20,16 +21,19 @@ def _lookup(key_id: str):
     return None
 
 
-def _sign(method: str, path: str, body: dict, idem_key: str | None = None) -> dict[str, str]:
-    raw = json.dumps(body).encode("utf-8")
+def _sign(method: str, path: str, body: dict | None = None, idem_key: str | None = None) -> dict[str, str]:
+    raw = b"" if body is None else json.dumps(body).encode("utf-8")
     ts = str(int(time.time()))
-    sig = compute_hmac_signature(SECRET, ts, method, path, raw)
+    nonce = f"n_{uuid.uuid4().hex}"
+    sig = compute_hmac_signature(SECRET, ts, method, path, raw, nonce=nonce)
     headers = {
-        "Content-Type": "application/json",
         "X-Rielx-Key": KEY_ID,
         "X-Rielx-Timestamp": ts,
+        "X-Rielx-Nonce": nonce,
         "X-Rielx-Signature": sig,
     }
+    if body is not None:
+        headers["Content-Type"] = "application/json"
     if idem_key:
         headers["Idempotency-Key"] = idem_key
     return headers
@@ -81,7 +85,10 @@ def test_webhook_register_list_and_signed_dispatch_no_duplicate():
     assert "active_secret" not in ep_data
 
     # Listar endpoints -> 200 sin secreto
-    listed = client.get("/v1/webhook-endpoints", headers={"X-Rielx-Key": KEY_ID})
+    listed = client.get(
+        "/v1/webhook-endpoints",
+        headers=_sign("GET", "/v1/webhook-endpoints"),
+    )
     assert listed.status_code == 200
     assert len(listed.get_json()["data"]) == 1
     assert "active_secret" not in listed.get_json()["data"][0]
@@ -136,7 +143,10 @@ def test_webhook_register_list_and_signed_dispatch_no_duplicate():
     assert len(captured) == 1
 
     # Historial de entregas
-    deliveries = client.get("/v1/webhook-deliveries", headers={"X-Rielx-Key": KEY_ID}).get_json()["data"]
+    deliveries = client.get(
+        "/v1/webhook-deliveries",
+        headers=_sign("GET", "/v1/webhook-deliveries"),
+    ).get_json()["data"]
     assert len(deliveries) == 1
     assert deliveries[0]["status"] == "DELIVERED"
     assert deliveries[0]["http_status"] == 200
@@ -195,7 +205,10 @@ def test_webhook_failure_is_retryable_and_keeps_payment_verified():
     assert r_ver.status_code == 200
     assert r_ver.get_json()["data"]["status"] == "VERIFIED"
 
-    deliveries = client.get("/v1/webhook-deliveries", headers={"X-Rielx-Key": KEY_ID}).get_json()["data"]
+    deliveries = client.get(
+        "/v1/webhook-deliveries",
+        headers=_sign("GET", "/v1/webhook-deliveries"),
+    ).get_json()["data"]
     assert len(deliveries) == 1
     assert deliveries[0]["status"] == "RETRYABLE"
-    assert "timeout" in deliveries[0]["error"]
+    assert deliveries[0]["error"] == "DELIVERY_ERROR"

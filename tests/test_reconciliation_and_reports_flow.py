@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 import time
+import uuid
 
 from dev_server import create_dev_app
 from enterprise_auth import ApiKeyRecord, compute_hmac_signature
@@ -18,13 +19,24 @@ def _lookup(key_id: str):
     return None
 
 
-def _sign(method: str, path: str, body: dict | None = None, idem_key: str | None = None) -> dict[str, str]:
+def _sign(
+    method: str,
+    path: str,
+    body: dict | None = None,
+    idem_key: str | None = None,
+    *,
+    query_string: str = "",
+) -> dict[str, str]:
     raw = b"" if body is None else json.dumps(body).encode("utf-8")
     ts = str(int(time.time()))
-    sig = compute_hmac_signature(SECRET, ts, method, path, raw)
+    nonce = f"n_{uuid.uuid4().hex}"
+    sig = compute_hmac_signature(
+        SECRET, ts, method, path, raw, query_string=query_string, nonce=nonce
+    )
     headers = {
         "X-Rielx-Key": KEY_ID,
         "X-Rielx-Timestamp": ts,
+        "X-Rielx-Nonce": nonce,
         "X-Rielx-Signature": sig,
     }
     if body is not None:
@@ -84,7 +96,10 @@ def test_reconciliation_discrepancies_read_only_and_auth():
     assert items[0]["received_amount"] == "9.1234567"
 
     # El pago sigue en PENDING (solo lectura)
-    pr_list = client.get("/v1/payment-requests").get_json()["data"]
+    pr_list = client.get(
+        "/v1/payment-requests",
+        headers=_sign("GET", "/v1/payment-requests"),
+    ).get_json()["data"]
     assert pr_list[0]["status"] == "PENDING"
 
 
@@ -109,7 +124,11 @@ def test_reports_periods_filtering_csv_json_and_validation():
 
     # JSON day/week/month incluyen el registro de hoy con monto exacto
     for period in ("day", "week", "month"):
-        r = client.get(f"/v1/reports?category=PAYMENTS_RECEIVED&format=json&period={period}")
+        qs = f"category=PAYMENTS_RECEIVED&format=json&period={period}"
+        r = client.get(
+            f"/v1/reports?{qs}",
+            headers=_sign("GET", "/v1/reports", query_string=qs),
+        )
         assert r.status_code == 200
         body = r.get_json()
         assert body["period"] == period
@@ -119,16 +138,20 @@ def test_reports_periods_filtering_csv_json_and_validation():
     # Rango personalizado excluye registro fuera de rango
     old_from = (today - timedelta(days=20)).isoformat()
     old_to = (today - timedelta(days=10)).isoformat()
+    qs_old = f"category=PAYMENTS_RECEIVED&format=json&period=custom&date_from={old_from}&date_to={old_to}"
     r_old = client.get(
-        f"/v1/reports?category=PAYMENTS_RECEIVED&format=json&period=custom&date_from={old_from}&date_to={old_to}"
+        f"/v1/reports?{qs_old}",
+        headers=_sign("GET", "/v1/reports", query_string=qs_old),
     )
     assert r_old.status_code == 200
     assert r_old.get_json()["count"] == 0
 
     # Descarga CSV con Content-Type y Content-Disposition
     today_str = today.isoformat()
+    qs_csv = f"category=PAYMENTS_RECEIVED&format=csv&period=custom&date_from={today_str}&date_to={today_str}"
     r_csv = client.get(
-        f"/v1/reports?category=PAYMENTS_RECEIVED&format=csv&period=custom&date_from={today_str}&date_to={today_str}"
+        f"/v1/reports?{qs_csv}",
+        headers=_sign("GET", "/v1/reports", query_string=qs_csv),
     )
     assert r_csv.status_code == 200
     assert "text/csv" in r_csv.headers.get("Content-Type", "")
@@ -136,13 +159,19 @@ def test_reports_periods_filtering_csv_json_and_validation():
     assert b"55.123456" in r_csv.data
 
     # date_from > date_to -> 422 INVALID_DATE_RANGE
+    qs_bad = f"category=PAYMENTS_RECEIVED&format=json&period=custom&date_from={today_str}&date_to={old_to}"
     r_bad = client.get(
-        f"/v1/reports?category=PAYMENTS_RECEIVED&format=json&period=custom&date_from={today_str}&date_to={old_to}"
+        f"/v1/reports?{qs_bad}",
+        headers=_sign("GET", "/v1/reports", query_string=qs_bad),
     )
     assert r_bad.status_code == 422
     assert r_bad.get_json()["error"]["code"] == "INVALID_DATE_RANGE"
 
     # Falta fecha en custom -> 422 INVALID_DATE_RANGE
-    r_miss = client.get("/v1/reports?category=PAYMENTS_RECEIVED&format=json&period=custom")
+    qs_miss = "category=PAYMENTS_RECEIVED&format=json&period=custom"
+    r_miss = client.get(
+        f"/v1/reports?{qs_miss}",
+        headers=_sign("GET", "/v1/reports", query_string=qs_miss),
+    )
     assert r_miss.status_code == 422
     assert r_miss.get_json()["error"]["code"] == "INVALID_DATE_RANGE"
