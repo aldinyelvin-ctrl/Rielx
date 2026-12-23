@@ -13,6 +13,7 @@ from typing import Any
 import psycopg
 from psycopg.rows import dict_row
 
+from db_pool import validate_pool_requirement
 from storage_contract import (
     StorageConflictError,
     StorageIntegrityError,
@@ -88,14 +89,33 @@ def _map_pg_errors(func):
 class PostgresPaymentStore:
     """Almacenamiento CORE-003 sobre PostgreSQL 16+ cumpliendo PaymentStoreProtocol."""
 
-    def __init__(self, dsn: str, *, connect_timeout: int = 5):
-        if not isinstance(dsn, str) or not dsn.strip():
-            raise ValueError("dsn debe ser una cadena no vacía")
-        self._dsn = dsn
+    def __init__(
+        self,
+        dsn: str | None = None,
+        *,
+        pool: Any | None = None,
+        env: str = "development",
+        connect_timeout: int = 5,
+    ):
+        self._env = validate_pool_requirement(env=env, pool=pool)
+        if pool is None and (not isinstance(dsn, str) or not dsn.strip()):
+            raise ValueError("dsn o pool requerido")
+        self._dsn = dsn.strip() if isinstance(dsn, str) else None
+        self._pool = pool
         self._connect_timeout = connect_timeout
 
     @contextmanager
     def _connection(self):
+        if self._pool is not None:
+            with self._pool.connection() as conn:
+                try:
+                    yield conn
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+            return
+
         conn = psycopg.connect(
             self._dsn,
             connect_timeout=self._connect_timeout,

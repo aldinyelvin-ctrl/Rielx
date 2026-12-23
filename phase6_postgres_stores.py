@@ -1,4 +1,4 @@
-"""Adaptadores PostgreSQL para módulos operativos de Fase 6 (webhooks, conciliación, reportes)."""
+"""Adaptadores PostgreSQL para módulos operativos de Fase 6 (webhooks/outbox, conciliación, reportes)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any, Protocol, runtime_checkable
 import psycopg
 from psycopg.rows import dict_row
 
+from db_pool import validate_pool_requirement
 from storage_contract import (
     StorageConflictError,
     StorageIntegrityError,
@@ -81,14 +82,33 @@ class ReportStoreProtocol(Protocol):
 
 
 class _BasePostgresStore:
-    def __init__(self, dsn: str, *, connect_timeout: int = 5) -> None:
-        if not isinstance(dsn, str) or not dsn.strip():
-            raise ValueError("dsn debe ser una cadena no vacía")
-        self._dsn = dsn
+    def __init__(
+        self,
+        dsn: str | None = None,
+        *,
+        pool: Any | None = None,
+        env: str = "development",
+        connect_timeout: int = 5,
+    ) -> None:
+        self._env = validate_pool_requirement(env=env, pool=pool)
+        if pool is None and (not isinstance(dsn, str) or not dsn.strip()):
+            raise ValueError("dsn o pool requerido")
+        self._dsn = dsn.strip() if isinstance(dsn, str) else None
+        self._pool = pool
         self._connect_timeout = connect_timeout
 
     @contextmanager
     def _connection(self):
+        if self._pool is not None:
+            with self._pool.connection() as conn:
+                try:
+                    yield conn
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+            return
+
         conn = psycopg.connect(
             self._dsn,
             connect_timeout=self._connect_timeout,
@@ -107,19 +127,22 @@ class _BasePostgresStore:
 class PostgresWebhookStore(_BasePostgresStore):
     @_map_pg_errors
     def save_endpoint(self, endpoint: dict[str, Any]) -> None:
+        events = endpoint.get("events", ["payment.verified"])
         with self._connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     INSERT INTO webhook_endpoints (
-                        id, tenant_id, url, active_secret, previous_secret, enabled
+                        id, tenant_id, url, active_secret, previous_secret, enabled, events
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
                     ON CONFLICT (id) DO UPDATE SET
                         url = EXCLUDED.url,
                         active_secret = EXCLUDED.active_secret,
                         previous_secret = EXCLUDED.previous_secret,
-                        enabled = EXCLUDED.enabled
+                        enabled = EXCLUDED.enabled,
+                        events = EXCLUDED.events
+                    WHERE webhook_endpoints.tenant_id = EXCLUDED.tenant_id
                     """,
                     (
                         endpoint["id"],
@@ -128,8 +151,68 @@ class PostgresWebhookStore(_BasePostgresStore):
                         endpoint["active_secret"],
                         endpoint.get("previous_secret"),
                         endpoint.get("enabled", True),
+                        json.dumps(events),
                     ),
                 )
+
+    @_map_pg_errors
+    def list_endpoints(
+        self,
+        tenant_id: str,
+        *,
+        enabled_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        clauses = ["tenant_id = %s"]
+        params: list[Any] = [tenant_id]
+        if enabled_only:
+            clauses.append("enabled = TRUE")
+        sql = (
+            "SELECT id, tenant_id, url, events, enabled, created_at, "
+            "(active_secret IS NOT NULL) AS has_active_secret, "
+            "(previous_secret IS NOT NULL) AS has_previous_secret "
+            f"FROM webhook_endpoints WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC"
+        )
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, tuple(params))
+                return list(cur.fetchall())
+
+    @_map_pg_errors
+    def rotate_endpoint_secret(
+        self,
+        *,
+        tenant_id: str,
+        endpoint_id: str,
+        new_secret: str,
+        actor_type: str = "USER",
+        actor_id: str = "system",
+    ) -> bool:
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE webhook_endpoints
+                    SET previous_secret = active_secret,
+                        active_secret = %s
+                    WHERE tenant_id = %s AND id = %s
+                    RETURNING id
+                    """,
+                    (new_secret, tenant_id, endpoint_id),
+                )
+                if cur.fetchone() is None:
+                    return False
+                cur.execute(
+                    """
+                    INSERT INTO audit_events (
+                        tenant_id, actor_type, actor_id, action,
+                        resource_type, resource_id, details
+                    )
+                    VALUES (%s, %s, %s, 'webhook_endpoint.secret_rotated', 'WEBHOOK_ENDPOINT', %s, '{}'::jsonb)
+                    """,
+                    (tenant_id, actor_type, actor_id, endpoint_id),
+                )
+                return True
 
     @_map_pg_errors
     def save_delivery(self, delivery: dict[str, Any]) -> None:
@@ -140,22 +223,154 @@ class PostgresWebhookStore(_BasePostgresStore):
                 cur.execute(
                     """
                     INSERT INTO webhook_deliveries (
-                        delivery_id, event_id, endpoint_id, event_type,
-                        payload, attempt, status
+                        delivery_id, event_id, endpoint_id, tenant_id, event_type,
+                        payload, attempt, status, next_attempt_at
                     )
-                    VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s)
-                    ON CONFLICT (delivery_id) DO NOTHING
+                    VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, NOW())
+                    ON CONFLICT (event_id, endpoint_id) DO NOTHING
                     """,
                     (
                         delivery["delivery_id"],
                         delivery["event_id"],
                         delivery["endpoint_id"],
+                        delivery.get("tenant_id"),
                         delivery["event_type"],
                         payload_json,
                         delivery["attempt"],
                         delivery["status"],
                     ),
                 )
+
+    @_map_pg_errors
+    def list_deliveries(
+        self,
+        tenant_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses = ["tenant_id = %s"]
+        params: list[Any] = [tenant_id]
+        if status:
+            clauses.append("status = %s")
+            params.append(status)
+        params.append(max(1, min(limit, 500)))
+        sql = (
+            "SELECT delivery_id, event_id, endpoint_id, tenant_id, event_type, "
+            "payload, attempt, status, http_status, fencing_token, last_error, created_at "
+            f"FROM webhook_deliveries WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC LIMIT %s"
+        )
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, tuple(params))
+                return list(cur.fetchall())
+
+    @_map_pg_errors
+    def claim_outbox_deliveries(
+        self,
+        *,
+        worker_id: str,
+        limit: int = 10,
+        lease_seconds: int = 30,
+    ) -> list[dict[str, Any]]:
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    WITH candidates AS (
+                        SELECT delivery_id
+                        FROM webhook_deliveries
+                        WHERE status IN ('PENDING', 'RETRYABLE')
+                          AND next_attempt_at <= NOW()
+                          AND (lease_expires_at IS NULL OR lease_expires_at <= NOW())
+                        ORDER BY next_attempt_at ASC, delivery_id ASC
+                        LIMIT %s
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    UPDATE webhook_deliveries d
+                    SET locked_by = %s,
+                        lease_expires_at = NOW() + make_interval(secs => %s),
+                        fencing_token = d.fencing_token + 1,
+                        attempt = d.attempt + 1
+                    FROM candidates c
+                    WHERE d.delivery_id = c.delivery_id
+                    RETURNING d.delivery_id, d.event_id, d.endpoint_id, d.tenant_id,
+                              d.event_type, d.payload, d.attempt, d.fencing_token
+                    """,
+                    (max(1, min(limit, 100)), worker_id, max(1, lease_seconds)),
+                )
+                return list(cur.fetchall())
+
+    @_map_pg_errors
+    def mark_delivery_result(
+        self,
+        *,
+        tenant_id: str,
+        delivery_id: str,
+        worker_id: str,
+        fencing_token: int,
+        status: str,
+        http_status: int | None = None,
+        next_attempt_at: str | None = None,
+        last_error: str | None = None,
+    ) -> bool:
+        """Completa o reprograma solo si el worker mantiene tenant, lease y fencing_token vigentes."""
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE webhook_deliveries
+                    SET status = %s,
+                        http_status = %s,
+                        next_attempt_at = COALESCE(%s::timestamptz, next_attempt_at),
+                        last_error = %s,
+                        locked_by = NULL,
+                        lease_expires_at = NULL
+                    WHERE tenant_id = %s
+                      AND delivery_id = %s
+                      AND locked_by = %s
+                      AND fencing_token = %s
+                      AND lease_expires_at > NOW()
+                    RETURNING delivery_id
+                    """,
+                    (
+                        status,
+                        http_status,
+                        next_attempt_at,
+                        last_error,
+                        tenant_id,
+                        delivery_id,
+                        worker_id,
+                        fencing_token,
+                    ),
+                )
+                updated = cur.fetchone()
+                if updated is not None:
+                    return True
+
+                # Lease perdido o fencing_token obsoleto: auditar sin modificar la entrega ni cruzar tenant.
+                cur.execute(
+                    """
+                    INSERT INTO audit_events (
+                        tenant_id, actor_type, actor_id, action,
+                        resource_type, resource_id, details
+                    )
+                    VALUES (%s, 'WORKER', %s, 'webhook.stale_fencing_token', 'WEBHOOK_DELIVERY', %s, %s::jsonb)
+                    """,
+                    (
+                        tenant_id,
+                        worker_id,
+                        delivery_id,
+                        json.dumps(
+                            {
+                                "fencing_token": fencing_token,
+                                "attempted_status": status,
+                            }
+                        ),
+                    ),
+                )
+                return False
 
 
 class PostgresReconciliationStore(_BasePostgresStore):
@@ -170,13 +385,14 @@ class PostgresReconciliationStore(_BasePostgresStore):
                 cur.execute(
                     """
                     INSERT INTO reconciliation_runs (
-                        run_id, checked_payments, checked_requests
+                        run_id, tenant_id, checked_payments, checked_requests
                     )
-                    VALUES (%s, %s, %s)
+                    VALUES (%s, %s, %s, %s)
                     ON CONFLICT (run_id) DO NOTHING
                     """,
                     (
                         run["run_id"],
+                        run.get("tenant_id"),
                         run["checked_payments"],
                         run["checked_requests"],
                     ),
@@ -185,16 +401,17 @@ class PostgresReconciliationStore(_BasePostgresStore):
                     cur.execute(
                         """
                         INSERT INTO reconciliation_discrepancies (
-                            id, run_id, type, description,
+                            id, run_id, tenant_id, type, description,
                             related_payment_id, related_request_id,
                             evidence, status
                         )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
                         ON CONFLICT (id) DO NOTHING
                         """,
                         (
                             disc["id"],
                             run["run_id"],
+                            run.get("tenant_id"),
                             disc["type"],
                             disc["description"],
                             disc.get("related_payment_id"),
@@ -203,6 +420,132 @@ class PostgresReconciliationStore(_BasePostgresStore):
                             disc.get("status", "OPEN"),
                         ),
                     )
+
+    @_map_pg_errors
+    def record_discrepancy(
+        self,
+        *,
+        tenant_id: str,
+        discrepancy_id: str,
+        run_id: str,
+        disc_type: str,
+        description: str,
+        evidence: dict[str, Any],
+        related_payment_id: str | None = None,
+        related_request_id: str | None = None,
+        actor_type: str = "SYSTEM",
+        actor_id: str = "reconciler",
+    ) -> None:
+        _reject_float(evidence, "discrepancy.evidence")
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO reconciliation_discrepancies (
+                        id, run_id, tenant_id, type, description,
+                        related_payment_id, related_request_id, evidence, status
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, 'OPEN')
+                    """,
+                    (
+                        discrepancy_id,
+                        run_id,
+                        tenant_id,
+                        disc_type,
+                        description,
+                        related_payment_id,
+                        related_request_id,
+                        json.dumps(evidence, default=_json_default),
+                    ),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO audit_events (
+                        tenant_id, actor_type, actor_id, action,
+                        resource_type, resource_id, details
+                    )
+                    VALUES (%s, %s, %s, 'reconciliation.discrepancy_detected', 'DISCREPANCY', %s, %s::jsonb)
+                    """,
+                    (tenant_id, actor_type, actor_id, discrepancy_id, json.dumps({"type": disc_type})),
+                )
+
+    @_map_pg_errors
+    def list_runs(self, tenant_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT run_id, tenant_id, checked_payments, checked_requests, created_at
+                    FROM reconciliation_runs
+                    WHERE tenant_id = %s
+                    ORDER BY created_at DESC
+                    LIMIT %s
+                    """,
+                    (tenant_id, max(1, min(limit, 500))),
+                )
+                return list(cur.fetchall())
+
+    @_map_pg_errors
+    def list_discrepancies(
+        self,
+        tenant_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses = ["tenant_id = %s"]
+        params: list[Any] = [tenant_id]
+        if status:
+            clauses.append("status = %s")
+            params.append(status)
+        params.append(max(1, min(limit, 500)))
+        sql = (
+            "SELECT id, run_id, tenant_id, type, description, "
+            "related_payment_id, related_request_id, evidence, status, created_at "
+            f"FROM reconciliation_discrepancies WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC LIMIT %s"
+        )
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, tuple(params))
+                return list(cur.fetchall())
+
+    @_map_pg_errors
+    def update_discrepancy_status(
+        self,
+        *,
+        tenant_id: str,
+        discrepancy_id: str,
+        new_status: str,
+        actor_type: str = "USER",
+        actor_id: str = "system",
+    ) -> bool:
+        if new_status not in ("OPEN", "UNDER_REVIEW", "RESOLVED", "REJECTED"):
+            raise ValueError(f"Estado de discrepancia inválido: {new_status}")
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE reconciliation_discrepancies
+                    SET status = %s
+                    WHERE tenant_id = %s AND id = %s
+                    RETURNING id
+                    """,
+                    (new_status, tenant_id, discrepancy_id),
+                )
+                if cur.fetchone() is None:
+                    return False
+                cur.execute(
+                    """
+                    INSERT INTO audit_events (
+                        tenant_id, actor_type, actor_id, action,
+                        resource_type, resource_id, details
+                    )
+                    VALUES (%s, %s, %s, 'reconciliation.status_updated', 'DISCREPANCY', %s, %s::jsonb)
+                    """,
+                    (tenant_id, actor_type, actor_id, discrepancy_id, json.dumps({"new_status": new_status})),
+                )
+                return True
 
 
 class PostgresReportStore(_BasePostgresStore):
@@ -214,13 +557,14 @@ class PostgresReportStore(_BasePostgresStore):
                 cur.execute(
                     """
                     INSERT INTO report_metadata (
-                        id, category, period_start, period_end, format, total_records
+                        id, tenant_id, category, period_start, period_end, format, total_records
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (id) DO NOTHING
                     """,
                     (
                         metadata["id"],
+                        metadata.get("tenant_id"),
                         metadata["category"],
                         metadata["period_start"],
                         metadata["period_end"],
@@ -228,3 +572,45 @@ class PostgresReportStore(_BasePostgresStore):
                         metadata["total_records"],
                     ),
                 )
+
+    @_map_pg_errors
+    def list_reports(
+        self,
+        tenant_id: str,
+        *,
+        category: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses = ["tenant_id = %s"]
+        params: list[Any] = [tenant_id]
+        if category:
+            clauses.append("category = %s")
+            params.append(category)
+        params.append(max(1, min(limit, 500)))
+        sql = (
+            "SELECT id, tenant_id, category, period_start, period_end, "
+            "format, total_records, created_at, retain_until "
+            f"FROM report_metadata WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC LIMIT %s"
+        )
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, tuple(params))
+                return list(cur.fetchall())
+
+    @_map_pg_errors
+    def get_report_metadata(
+        self, tenant_id: str, report_id: str
+    ) -> dict[str, Any] | None:
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, tenant_id, category, period_start, period_end,
+                           format, total_records, created_at, retain_until
+                    FROM report_metadata
+                    WHERE tenant_id = %s AND id = %s
+                    """,
+                    (tenant_id, report_id),
+                )
+                return cur.fetchone()
