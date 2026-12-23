@@ -26,8 +26,13 @@
   const webhooksStatus = document.getElementById("webhooks-status");
   const refreshReconBtn = document.getElementById("refresh-recon-btn");
   const reconStatus = document.getElementById("recon-status");
+  const reconList = document.getElementById("recon-list");
   const refreshReportsBtn = document.getElementById("refresh-reports-btn");
   const reportsStatus = document.getElementById("reports-status");
+  const repPeriodSelect = document.getElementById("rep-period");
+  const repDateFrom = document.getElementById("rep-date-from");
+  const repDateTo = document.getElementById("rep-date-to");
+  const repPreviewJson = document.getElementById("rep-preview-json");
   const refreshHistoryBtn = document.getElementById("refresh-history-btn");
   const historyStatus = document.getElementById("history-status");
   const historyTbody = document.getElementById("history-tbody");
@@ -335,20 +340,104 @@
     }
   });
 
-  refreshReconBtn.addEventListener("click", () => {
-    fetchReadOnlySection(
-      "/v1/reconciliation/discrepancies",
-      reconStatus,
-      "Estado vacío: 0 discrepancias abiertas en conciliación de solo lectura."
-    );
+  refreshReconBtn.addEventListener("click", async () => {
+    const path = "/v1/reconciliation/discrepancies";
+    reconStatus.textContent = "Consultando discrepancias...";
+    reconList.innerHTML = "";
+    try {
+      const headers = await computeHmacHeaders("GET", path, "");
+      const response = await fetch(`${getBaseUrl()}${path}`, { headers });
+      const body = await response.json();
+      if (!response.ok) {
+        const code = (body && body.error && body.error.code) || `HTTP ${response.status}`;
+        reconStatus.textContent = `Error: ${code} (HTTP ${response.status})`;
+        return;
+      }
+      const items = (body && Array.isArray(body.data)) ? body.data : [];
+      if (items.length === 0) {
+        reconStatus.textContent = "Al día: 0 discrepancias abiertas en conciliación de solo lectura.";
+        return;
+      }
+      reconStatus.textContent = `${items.length} discrepancia(s) detectada(s).`;
+      items.forEach((d) => {
+        const row = document.createElement("div");
+        row.className = "row";
+        const st = String(d.status || "OPEN").toUpperCase();
+        const badgeCls =
+          st === "RESOLVED"
+            ? "badge badge-active"
+            : st === "REJECTED"
+            ? "badge badge-error"
+            : "badge badge-planned";
+        row.innerHTML = `<span class="${badgeCls}">${st}</span> <span class="mono">${d.type}</span> · ${d.network || ""} <span class="mono">${d.end_to_end_id || ""}</span> (esp: ${d.expected_amount || "—"} / rec: ${d.received_amount || "—"})`;
+        reconList.appendChild(row);
+      });
+    } catch (err) {
+      reconStatus.textContent = `No disponible (${err.message || err})`;
+    }
   });
 
-  refreshReportsBtn.addEventListener("click", () => {
-    fetchReadOnlySection(
-      "/v1/reports",
-      reportsStatus,
-      "Estado vacío: sin reportes generados en esta sesión local."
-    );
+  function isoDateOffset(daysAgo) {
+    const dt = new Date(Date.now() - daysAgo * 86400 * 1000);
+    return dt.toISOString().slice(0, 10);
+  }
+
+  function syncReportDates() {
+    const p = repPeriodSelect.value;
+    if (p === "custom") {
+      repDateFrom.disabled = false;
+      repDateTo.disabled = false;
+      return;
+    }
+    const offset = p === "day" ? 0 : p === "week" ? 6 : 29;
+    repDateFrom.value = isoDateOffset(offset);
+    repDateTo.value = isoDateOffset(0);
+    repDateFrom.disabled = true;
+    repDateTo.disabled = true;
+  }
+
+  repPeriodSelect.addEventListener("change", syncReportDates);
+  syncReportDates();
+
+  function buildReportsQuery(formatOverride) {
+    const category = document.getElementById("rep-category").value;
+    const fmt = (formatOverride || document.getElementById("rep-format").value).toLowerCase();
+    const period = repPeriodSelect.value;
+    const params = new URLSearchParams({ category, format: fmt === "csv" ? "csv" : "json", period });
+    if (period === "custom") {
+      if (repDateFrom.value) params.set("date_from", repDateFrom.value);
+      if (repDateTo.value) params.set("date_to", repDateTo.value);
+    }
+    return { params, category, fmt, period };
+  }
+
+  refreshReportsBtn.addEventListener("click", async () => {
+    const { params, category, fmt, period } = buildReportsQuery();
+    reportsStatus.textContent = "Descargando reporte...";
+    try {
+      const response = await fetch(`${getBaseUrl()}/v1/reports?${params.toString()}`);
+      if (!response.ok) {
+        const errBody = await response.json();
+        const code = (errBody && errBody.error && errBody.error.code) || `HTTP ${response.status}`;
+        reportsStatus.textContent = `Error: ${code} (HTTP ${response.status})`;
+        return;
+      }
+      const blob = await response.blob();
+      const ext = fmt === "csv" ? "csv" : "json";
+      const fileDate = repDateTo.value || isoDateOffset(0);
+      const filename = `rielx_${category}_${fileDate}_${period}.${ext}`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      reportsStatus.textContent = `Descargado: ${filename}`;
+    } catch (err) {
+      reportsStatus.textContent = `No disponible (${err.message || err})`;
+    }
   });
 
   function statusBadgeClass(status) {
@@ -515,9 +604,31 @@
 
   refreshHistoryBtn.addEventListener("click", refreshPaymentHistory);
 
-  repBtn.addEventListener("click", () => {
-    const cat = document.getElementById("rep-category").value;
-    const fmt = document.getElementById("rep-format").value;
-    repOutput.textContent = `Exportación preparada: ${cat} [${fmt}]`;
+  repBtn.addEventListener("click", async () => {
+    const { params, category, fmt, period } = buildReportsQuery();
+    repOutput.textContent = `Previsualización: ${category} [${fmt.toUpperCase()} / ${period}]`;
+    reportsStatus.textContent = "Consultando reporte...";
+    try {
+      const response = await fetch(`${getBaseUrl()}/v1/reports?${params.toString()}`);
+      const text = await response.text();
+      repPreviewJson.hidden = false;
+      if (!response.ok) {
+        repPreviewJson.textContent = text;
+        reportsStatus.textContent = `Error HTTP ${response.status}`;
+        return;
+      }
+      if (fmt === "csv") {
+        repPreviewJson.textContent = text || "(CSV vacío para el período seleccionado)";
+      } else {
+        try {
+          repPreviewJson.textContent = JSON.stringify(JSON.parse(text), null, 2);
+        } catch {
+          repPreviewJson.textContent = text;
+        }
+      }
+      reportsStatus.textContent = `Previsualización lista (${period}).`;
+    } catch (err) {
+      reportsStatus.textContent = `No disponible (${err.message || err})`;
+    }
   });
 })();

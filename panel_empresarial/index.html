@@ -212,6 +212,7 @@
           </div>
           <button id="refresh-recon-btn" class="btn-secondary" type="button">Consultar GET /v1/reconciliation/discrepancies</button>
           <div id="recon-status" class="row muted">Sin consultar aún.</div>
+          <div id="recon-list" class="list"></div>
         </div>
       </section>
 
@@ -242,12 +243,32 @@
           <option value="PDF">PDF</option>
         </select>
 
-        <div class="btn-row">
-          <button id="rep-export" type="button">Previsualizar Exportación</button>
-          <button id="refresh-reports-btn" class="btn-secondary" type="button">Consultar GET /v1/reports</button>
+        <label for="rep-period">Período</label>
+        <select id="rep-period">
+          <option value="day">Día</option>
+          <option value="week">Semana</option>
+          <option value="month" selected>Mes</option>
+          <option value="custom">Rango personalizado (fecha a fecha)</option>
+        </select>
+
+        <div id="rep-date-row" class="btn-row">
+          <div style="flex:1;">
+            <label for="rep-date-from">Desde</label>
+            <input id="rep-date-from" class="mono" type="date" />
+          </div>
+          <div style="flex:1;">
+            <label for="rep-date-to">Hasta</label>
+            <input id="rep-date-to" class="mono" type="date" />
+          </div>
+        </div>
+
+        <div class="btn-row" style="margin-top:12px;">
+          <button id="rep-export" type="button">Previsualizar</button>
+          <button id="refresh-reports-btn" class="btn-secondary" type="button">Descargar Reporte</button>
         </div>
         <div id="rep-output" class="list mono"></div>
         <div id="reports-status" class="row muted">Sin consultar aún.</div>
+        <pre id="rep-preview-json" class="response-box mono" hidden></pre>
       </section>
 
       <section class="card card-span-2" id="historial">

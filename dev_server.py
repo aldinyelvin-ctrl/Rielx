@@ -8,15 +8,18 @@ Solo para entornos locales `development` o `sandbox`.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import secrets
 import time
 import uuid
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
 
 from enterprise_auth import (
     ApiKeyRecord,
@@ -103,6 +106,7 @@ def create_dev_app(
     webhook_endpoints: dict[str, dict] = {}
     webhook_secrets: dict[str, WebhookEndpoint] = {}
     webhook_deliveries: list[dict] = []
+    reconciliation_discrepancies: list[dict] = []
 
     def _dispatch_payment_verified(payment_record: dict) -> None:
         tenant_id = payment_record["tenant_id"]
@@ -382,6 +386,28 @@ def create_dev_app(
         else:
             status_code = 422
 
+        if result.discrepancy_detected:
+            delivered_amt = (
+                result.provider_results[0].delivered_amount
+                if result.provider_results and result.provider_results[0].delivered_amount is not None
+                else None
+            )
+            reconciliation_discrepancies.append(
+                {
+                    "id": f"disc_{uuid.uuid4().hex[:12]}",
+                    "tenant_id": target.get("tenant_id"),
+                    "end_to_end_id": target.get("end_to_end_id"),
+                    "network": network,
+                    "asset_id": target.get("asset_id"),
+                    "type": reason,
+                    "status": "OPEN",
+                    "expected_amount": str(target.get("amount", "")),
+                    "received_amount": str(delivered_amt) if delivered_amt is not None else None,
+                    "tx_hash": tx_hash,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+
         return error_response(
             reason,
             f"La transacción no pudo verificarse: {reason}",
@@ -503,13 +529,161 @@ def create_dev_app(
     def list_reconciliation_runs():
         return jsonify({"success": True, "data": []}), 200
 
+    def _parse_iso_date(raw: str | None) -> date | None:
+        if not raw or not raw.strip():
+            return None
+        try:
+            return date.fromisoformat(raw.strip())
+        except ValueError:
+            return None
+
+    def _row_date_utc(row: dict) -> date:
+        raw_ts = row.get("timestamp") or row.get("created_at") or ""
+        if isinstance(raw_ts, (int, float)):
+            return datetime.fromtimestamp(raw_ts, tz=timezone.utc).date()
+        if isinstance(raw_ts, str) and raw_ts.strip():
+            text = raw_ts.strip()
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                return datetime.fromisoformat(text).astimezone(timezone.utc).date()
+            except ValueError:
+                pass
+        return datetime.now(timezone.utc).date()
+
     @app.get("/v1/reconciliation/discrepancies")
     def list_reconciliation_discrepancies():
-        return jsonify({"success": True, "data": []}), 200
+        key_id = request.headers.get("X-Rielx-Key", "").strip()
+        timestamp = request.headers.get("X-Rielx-Timestamp")
+        signature = request.headers.get("X-Rielx-Signature")
+        key_record = resolved_lookup(key_id) if key_id else None
+        ok, auth_reason = verify_hmac_request(
+            key_record=key_record,
+            timestamp=timestamp,
+            signature=signature,
+            method=request.method,
+            path=request.path,
+            body=b"",
+        )
+        if not ok or key_record is None:
+            return error_response("UNAUTHORIZED", auth_reason, status_code=401)
+
+        items = [
+            d
+            for d in reconciliation_discrepancies
+            if d["tenant_id"] == key_record.tenant_id
+        ]
+        return jsonify({"success": True, "count": len(items), "data": items}), 200
 
     @app.get("/v1/reports")
     def list_reports():
-        return jsonify({"success": True, "data": []}), 200
+        category = (request.args.get("category") or "PAYMENTS_RECEIVED").strip().upper()
+        fmt = (request.args.get("format") or "json").strip().lower()
+        period = (request.args.get("period") or "month").strip().lower()
+        today = datetime.now(timezone.utc).date()
+
+        if fmt not in ("json", "csv"):
+            return error_response(
+                "INVALID_FORMAT",
+                "format debe ser json o csv",
+                status_code=422,
+            )
+        if period not in ("day", "week", "month", "custom"):
+            return error_response(
+                "INVALID_PERIOD",
+                "period debe ser day, week, month o custom",
+                status_code=422,
+            )
+
+        if period == "day":
+            d_from, d_to = today, today
+        elif period == "week":
+            d_from, d_to = today - timedelta(days=6), today
+        elif period == "month":
+            d_from, d_to = today - timedelta(days=29), today
+        else:
+            d_from = _parse_iso_date(request.args.get("date_from"))
+            d_to = _parse_iso_date(request.args.get("date_to"))
+            if d_from is None or d_to is None:
+                return error_response(
+                    "INVALID_DATE_RANGE",
+                    "date_from y date_to (YYYY-MM-DD) son obligatorios para period=custom",
+                    status_code=422,
+                )
+            if d_from > d_to:
+                return error_response(
+                    "INVALID_DATE_RANGE",
+                    "date_from no puede ser posterior a date_to",
+                    status_code=422,
+                )
+
+        if category in ("DISCREPANCIES", "RECONCILIATION_DISCREPANCIES"):
+            source_rows = list(reconciliation_discrepancies)
+        elif category in ("NOTIFICATIONS", "WEBHOOK_DELIVERIES"):
+            source_rows = list(webhook_deliveries)
+        elif category == "PAYMENTS_VERIFIED":
+            source_rows = [
+                r for r in store.payment_requests.values() if r.get("status") == "VERIFIED"
+            ]
+        elif category == "PENDING_REQUESTS":
+            source_rows = [
+                r for r in store.payment_requests.values() if r.get("status") == "PENDING"
+            ]
+        else:
+            source_rows = list(store.payment_requests.values())
+
+        filtered: list[dict] = []
+        for row in source_rows:
+            rd = _row_date_utc(row)
+            if d_from <= rd <= d_to:
+                filtered.append(row)
+
+        if fmt == "csv":
+            buf = io.StringIO()
+            if filtered:
+                keys: list[str] = []
+                for row in filtered:
+                    for k in row.keys():
+                        if k not in keys:
+                            keys.append(k)
+                writer = csv.DictWriter(buf, fieldnames=keys)
+                writer.writeheader()
+                for row in filtered:
+                    writer.writerow(
+                        {
+                            k: (
+                                json.dumps(v, sort_keys=True)
+                                if isinstance(v, (dict, list))
+                                else ("" if v is None else str(v))
+                            )
+                            for k, v in row.items()
+                        }
+                    )
+            filename = f"rielx_{category}_{d_to.isoformat()}_{period}.csv"
+            return Response(
+                buf.getvalue().encode("utf-8"),
+                status=200,
+                headers={
+                    "Content-Type": "text/csv; charset=utf-8",
+                    "Content-Disposition": f'attachment; filename="{filename}"',
+                },
+            )
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "category": category,
+                    "period": period,
+                    "date_from": d_from.isoformat(),
+                    "date_to": d_to.isoformat(),
+                    "count": len(filtered),
+                    "data": filtered,
+                    "rows": filtered,
+                }
+            ),
+            200,
+        )
 
     return app
 

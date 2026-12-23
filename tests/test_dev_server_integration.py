@@ -71,7 +71,6 @@ def test_dev_server_serves_panel_and_read_only_endpoints():
         "/v1/webhook-endpoints",
         "/v1/webhook-deliveries",
         "/v1/reconciliation/runs",
-        "/v1/reconciliation/discrepancies",
         "/v1/reports",
     ):
         resp = client.get(path)
@@ -79,6 +78,22 @@ def test_dev_server_serves_panel_and_read_only_endpoints():
         body = resp.get_json()
         assert body["success"] is True
         assert body["data"] == []
+
+    # /v1/reconciliation/discrepancies exige firma HMAC
+    ts = str(int(time.time()))
+    sig = compute_hmac_signature(
+        "ephemeral_test_secret_only", ts, "GET", "/v1/reconciliation/discrepancies", b""
+    )
+    disc_resp = client.get(
+        "/v1/reconciliation/discrepancies",
+        headers={
+            "X-Rielx-Key": "test_local_key",
+            "X-Rielx-Timestamp": ts,
+            "X-Rielx-Signature": sig,
+        },
+    )
+    assert disc_resp.status_code == 200
+    assert disc_resp.get_json()["data"] == []
 
 
 def test_dev_server_payment_request_flow_201_200_409_422():
