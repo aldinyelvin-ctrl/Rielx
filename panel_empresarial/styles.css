@@ -75,5 +75,33 @@ button {
 }
 .badge-active { background: rgba(16, 185, 129, 0.15); color: var(--emerald); }
 .badge-planned { background: rgba(245, 158, 11, 0.15); color: var(--amber); }
+.badge-error { background: rgba(239, 68, 68, 0.15); color: #F87171; }
+.btn-secondary {
+  margin-top: 8px;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  font-weight: 500;
+}
+.btn-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.btn-row button { margin-top: 0; }
+.response-box {
+  margin-top: 12px;
+  padding: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.78rem;
+  color: var(--text);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+}
 .list { margin-top: 12px; font-size: 0.85rem; color: var(--muted); }
 .row { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.muted { color: var(--muted); font-size: 0.8rem; }

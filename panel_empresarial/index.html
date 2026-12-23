@@ -23,9 +23,22 @@
 
   <main class="grid">
     <section class="card">
+      <h2>Conexión API Local <span class="badge badge-planned">Sin secretos fijos</span></h2>
+      <label for="api-base">URL Base API V1</label>
+      <input id="api-base" class="mono" type="text" value="http://127.0.0.1:8080" />
+
+      <label for="api-key">X-Rielx-Key (solo en memoria)</label>
+      <input id="api-key" class="mono" type="text" placeholder="Ej. dev_local_key" autocomplete="off" />
+
+      <label for="hmac-secret">Secreto HMAC (solo en memoria)</label>
+      <input id="hmac-secret" class="mono" type="password" placeholder="Ingresa tu secreto de prueba" autocomplete="off" />
+      <p class="muted">La firma HMAC-SHA256 se calcula localmente en el navegador con Web Crypto API. Ningún secreto se guarda en disco.</p>
+    </section>
+
+    <section class="card">
       <h2>Solicitudes de Pago <span class="badge badge-active">POST /v1/payment-requests</span></h2>
       <form id="pr-form">
-        <label>Red</label>
+        <label for="pr-network">Red</label>
         <select id="pr-network">
           <option value="XRPL">XRPL (ACTIVE)</option>
           <option value="STELLAR" disabled>STELLAR (PLANNED)</option>
@@ -33,24 +46,37 @@
           <option value="SOLANA" disabled>SOLANA (PLANNED)</option>
         </select>
 
-        <label>Activo</label>
+        <label for="pr-asset">Activo</label>
         <select id="pr-asset">
           <option value="XRP">XRP (ACTIVE)</option>
           <option value="RLUSD">RLUSD (ACTIVE)</option>
           <option value="USDC">USDC (ACTIVE)</option>
         </select>
 
-        <label>Importe (Decimal exacto como string)</label>
+        <label for="pr-amount">Importe (Decimal exacto como string)</label>
         <input id="pr-amount" class="mono" type="text" value="100.00" required />
 
-        <label>Referencia Interna</label>
+        <label for="pr-ref">Referencia Interna</label>
         <input id="pr-ref" type="text" value="INV-2026-001" required />
 
-        <label>Idempotency-Key</label>
+        <label for="pr-idem">Idempotency-Key</label>
         <input id="pr-idem" class="mono" type="text" value="idem-demo-001" required />
 
-        <button type="submit">Crear Solicitud</button>
+        <button type="submit">Enviar Solicitud Real</button>
       </form>
+
+      <div id="pr-status-area" class="list" hidden>
+        <div>
+          HTTP <span id="pr-http-code" class="badge badge-active">—</span>
+          <span id="pr-e2e-display" class="mono"></span>
+        </div>
+        <div class="btn-row">
+          <button id="copy-id-btn" class="btn-secondary" type="button">Copiar ID</button>
+          <button id="copy-json-btn" class="btn-secondary" type="button">Copiar JSON</button>
+        </div>
+        <pre id="pr-response-json" class="response-box mono"></pre>
+      </div>
+
       <div id="pr-list" class="list"></div>
     </section>
 
@@ -58,27 +84,26 @@
       <h2>Webhooks <span class="badge badge-active">HMAC-SHA256</span></h2>
       <div class="list">
         <div class="row">
-          <div>Endpoint: <span class="mono">https://cliente.ejemplo/webhooks/rielx</span></div>
           <div>Rotación: <span class="badge badge-active">active_secret</span> + <span class="badge badge-planned">previous_secret</span></div>
           <div>Reintentos auditados: conservan <span class="mono">event_id</span> y payload original.</div>
         </div>
+        <button id="refresh-webhooks-btn" class="btn-secondary" type="button">Consultar GET /v1/webhook-endpoints</button>
+        <div id="webhooks-status" class="row muted">Sin consultar aún.</div>
       </div>
 
       <h2 style="margin-top:20px;">Conciliación de Solo Lectura</h2>
       <div class="list">
         <div class="row">
-          <span class="badge badge-planned">UNDER_REVIEW</span>
-          <span class="mono">UNASSOCIATED_PAYMENT</span> — Evidencia conservada sin comisión automática.
-        </div>
-        <div class="row">
           Estados: <span class="mono">OPEN | UNDER_REVIEW | RESOLVED | REJECTED</span>
         </div>
+        <button id="refresh-recon-btn" class="btn-secondary" type="button">Consultar GET /v1/reconciliation/discrepancies</button>
+        <div id="recon-status" class="row muted">Sin consultar aún.</div>
       </div>
     </section>
 
     <section class="card">
       <h2>Centro de Reportes <span class="badge badge-active">13 Categorías</span></h2>
-      <label>Categoría</label>
+      <label for="rep-category">Categoría</label>
       <select id="rep-category">
         <option value="PAYMENTS_RECEIVED">PAYMENTS_RECEIVED</option>
         <option value="PAYMENTS_VERIFIED">PAYMENTS_VERIFIED</option>
@@ -95,15 +120,19 @@
         <option value="NOTIFICATIONS">NOTIFICATIONS</option>
       </select>
 
-      <label>Formato de Exportación</label>
+      <label for="rep-format">Formato de Exportación</label>
       <select id="rep-format">
         <option value="JSON">JSON</option>
         <option value="CSV">CSV</option>
         <option value="TXT">TXT</option>
         <option value="PDF">PDF</option>
       </select>
-      <button id="rep-export" type="button">Previsualizar Exportación</button>
+      <div class="btn-row">
+        <button id="rep-export" type="button">Previsualizar Exportación</button>
+        <button id="refresh-reports-btn" class="btn-secondary" type="button">Consultar GET /v1/reports</button>
+      </div>
       <div id="rep-output" class="list mono"></div>
+      <div id="reports-status" class="row muted">Sin consultar aún.</div>
     </section>
   </main>
 
