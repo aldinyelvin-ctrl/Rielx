@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rielx — Panel Empresarial</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">RIELX <span class="mono" style="color:#8B95A5;font-weight:400;">Enterprise V1</span></div>
+    <div>
+      <select id="env-selector" aria-label="Selector de Entorno">
+        <option value="development">Development (XRPL Testnet)</option>
+        <option value="sandbox">Sandbox (XRPL Testnet)</option>
+      </select>
+    </div>
+  </header>
+
+  <div class="banner" id="env-banner">
+    Arquitectura <strong>no custodial</strong>: Rielx no custodia fondos ni claves privadas. Entorno de pruebas (no procesa Mainnet).
+  </div>
+
+  <main class="grid">
+    <section class="card">
+      <h2>Solicitudes de Pago <span class="badge badge-active">POST /v1/payment-requests</span></h2>
+      <form id="pr-form">
+        <label>Red</label>
+        <select id="pr-network">
+          <option value="XRPL">XRPL (ACTIVE)</option>
+          <option value="STELLAR" disabled>STELLAR (PLANNED)</option>
+          <option value="ETHEREUM" disabled>ETHEREUM (PLANNED)</option>
+          <option value="SOLANA" disabled>SOLANA (PLANNED)</option>
+        </select>
+
+        <label>Activo</label>
+        <select id="pr-asset">
+          <option value="XRP">XRP (ACTIVE)</option>
+          <option value="RLUSD">RLUSD (ACTIVE)</option>
+          <option value="USDC">USDC (ACTIVE)</option>
+        </select>
+
+        <label>Importe (Decimal exacto como string)</label>
+        <input id="pr-amount" class="mono" type="text" value="100.00" required />
+
+        <label>Referencia Interna</label>
+        <input id="pr-ref" type="text" value="INV-2026-001" required />
+
+        <label>Idempotency-Key</label>
+        <input id="pr-idem" class="mono" type="text" value="idem-demo-001" required />
+
+        <button type="submit">Crear Solicitud</button>
+      </form>
+      <div id="pr-list" class="list"></div>
+    </section>
+
+    <section class="card">
+      <h2>Webhooks <span class="badge badge-active">HMAC-SHA256</span></h2>
+      <div class="list">
+        <div class="row">
+          <div>Endpoint: <span class="mono">https://cliente.ejemplo/webhooks/rielx</span></div>
+          <div>Rotación: <span class="badge badge-active">active_secret</span> + <span class="badge badge-planned">previous_secret</span></div>
+          <div>Reintentos auditados: conservan <span class="mono">event_id</span> y payload original.</div>
+        </div>
+      </div>
+
+      <h2 style="margin-top:20px;">Conciliación de Solo Lectura</h2>
+      <div class="list">
+        <div class="row">
+          <span class="badge badge-planned">UNDER_REVIEW</span>
+          <span class="mono">UNASSOCIATED_PAYMENT</span> — Evidencia conservada sin comisión automática.
+        </div>
+        <div class="row">
+          Estados: <span class="mono">OPEN | UNDER_REVIEW | RESOLVED | REJECTED</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Centro de Reportes <span class="badge badge-active">13 Categorías</span></h2>
+      <label>Categoría</label>
+      <select id="rep-category">
+        <option value="PAYMENTS_RECEIVED">PAYMENTS_RECEIVED</option>
+        <option value="PAYMENTS_VERIFIED">PAYMENTS_VERIFIED</option>
+        <option value="PARTIAL_PAYMENTS">PARTIAL_PAYMENTS</option>
+        <option value="OVERPAID_PAYMENTS">OVERPAID_PAYMENTS</option>
+        <option value="LATE_PAYMENTS">LATE_PAYMENTS</option>
+        <option value="FEES">FEES</option>
+        <option value="PENDING_REQUESTS">PENDING_REQUESTS</option>
+        <option value="EXPIRED_REQUESTS">EXPIRED_REQUESTS</option>
+        <option value="CANCELLED_REQUESTS">CANCELLED_REQUESTS</option>
+        <option value="UNASSOCIATED_PAYMENTS">UNASSOCIATED_PAYMENTS</option>
+        <option value="DISCREPANCIES">DISCREPANCIES</option>
+        <option value="RECONCILIATIONS">RECONCILIATIONS</option>
+        <option value="NOTIFICATIONS">NOTIFICATIONS</option>
+      </select>
+
+      <label>Formato de Exportación</label>
+      <select id="rep-format">
+        <option value="JSON">JSON</option>
+        <option value="CSV">CSV</option>
+        <option value="TXT">TXT</option>
+        <option value="PDF">PDF</option>
+      </select>
+      <button id="rep-export" type="button">Previsualizar Exportación</button>
+      <div id="rep-output" class="list mono"></div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
