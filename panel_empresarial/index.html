@@ -253,9 +253,9 @@
                   <label for="pr-network">Red</label>
                   <select id="pr-network">
                     <option value="XRPL">XRPL (ACTIVE)</option>
-                    <option value="STELLAR">STELLAR (Testnet)</option>
-                    <option value="ETHEREUM">ETHEREUM (Sepolia)</option>
-                    <option value="SOLANA">SOLANA (Devnet)</option>
+                    <option value="STELLAR">STELLAR (ACTIVE - Testnet)</option>
+                    <option value="ETHEREUM">ETHEREUM (ACTIVE - Sepolia)</option>
+                    <option value="SOLANA">SOLANA (ACTIVE - Devnet)</option>
                   </select>
                 </div>
                 <div>
@@ -418,7 +418,7 @@
             <div class="recon-shield" aria-hidden="true">✓</div>
             <div>
               <div class="recon-banner-title">Conciliación de Solo Lectura — Auditoría PostgreSQL Append-Only</div>
-              <div class="muted">Detecta y reporta discrepancias sin modificar pagos, comisiones ni registros contables. Estados: <span class="mono">OPEN · UNDER_REVIEW · RESOLVED · REJECTED</span>.</div>
+              <div class="muted">Detecta y reporta discrepancias sin modificar pagos, comisiones ni registros contables. Estados: <span class="mono">OPEN | UNDER_REVIEW | RESOLVED | REJECTED</span>.</div>
             </div>
           </div>
 
@@ -541,7 +541,7 @@
 
             <div class="info-callout">
               <div class="info-callout-title">Aislamiento de Credenciales</div>
-              <p class="muted" style="margin:4px 0 0;">Las credenciales HMAC v2 (<span class="mono">X-Rielx-Key</span> / <span class="mono">X-Rielx-Nonce</span> / <span class="mono">X-Rielx-Signature</span>) son exclusivas para integraciones servidor-a-servidor y nunca se exponen en el navegador.</p>
+              <p class="muted" style="margin:4px 0 0;">Las credenciales HMAC v2 (<span class="mono">X-Rielx-Key</span> / <span class="mono">X-Rielx-Nonce</span> / <span class="mono">X-Rielx-Signature</span>) son exclusivas para integraciones servidor-a-servidor (ej. <span class="mono">POST /v1/payment-requests</span>) y nunca se exponen en el navegador.</p>
             </div>
           </section>
         </div>
