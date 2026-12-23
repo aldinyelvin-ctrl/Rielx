@@ -32,6 +32,17 @@
   const repPeriodSelect = document.getElementById("rep-period");
   const repDateFrom = document.getElementById("rep-date-from");
   const repDateTo = document.getElementById("rep-date-to");
+  const dpTrigger = document.getElementById("date-picker-trigger");
+  const dpLabel = document.getElementById("date-picker-label");
+  const dpPopover = document.getElementById("date-picker-popover");
+  const dpMonthTitle = document.getElementById("dp-month-title");
+  const dpDays = document.getElementById("dp-days");
+  const dpPrev = document.getElementById("dp-prev");
+  const dpNext = document.getElementById("dp-next");
+  const dpClose = document.getElementById("dp-close");
+  const dpApply = document.getElementById("dp-apply");
+  const dpHint = document.getElementById("dp-selection-hint");
+  const dpPresetBtns = Array.from(document.querySelectorAll(".dp-preset"));
   const repPreviewJson = document.getElementById("rep-preview-json");
   const refreshHistoryBtn = document.getElementById("refresh-history-btn");
   const historyStatus = document.getElementById("history-status");
@@ -377,27 +388,174 @@
     }
   });
 
+  const MONTHS_SHORT = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+  const MONTHS_FULL = [
+    "enero", "febrero", "marzo", "abril", "mayo", "junio",
+    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+  ];
+
   function isoDateOffset(daysAgo) {
     const dt = new Date(Date.now() - daysAgo * 86400 * 1000);
     return dt.toISOString().slice(0, 10);
   }
 
-  function syncReportDates() {
-    const p = repPeriodSelect.value;
-    if (p === "custom") {
-      repDateFrom.disabled = false;
-      repDateTo.disabled = false;
-      return;
-    }
-    const offset = p === "day" ? 0 : p === "week" ? 6 : 29;
-    repDateFrom.value = isoDateOffset(offset);
-    repDateTo.value = isoDateOffset(0);
-    repDateFrom.disabled = true;
-    repDateTo.disabled = true;
+  function formatIsoShort(iso) {
+    if (!iso) return "—";
+    const [y, m, d] = iso.split("-").map(Number);
+    return `${d} ${MONTHS_SHORT[m - 1]} ${y}`;
   }
 
-  repPeriodSelect.addEventListener("change", syncReportDates);
-  syncReportDates();
+  let viewDate = new Date();
+  let draftPeriod = "month";
+  let draftFrom = isoDateOffset(29);
+  let draftTo = isoDateOffset(0);
+  let pickingStart = true;
+
+  function applyDatesToInputs(period, fromIso, toIso) {
+    repPeriodSelect.value = period;
+    repDateFrom.value = fromIso;
+    repDateTo.value = toIso;
+    dpLabel.textContent =
+      fromIso === toIso
+        ? formatIsoShort(fromIso)
+        : `${formatIsoShort(fromIso)} — ${formatIsoShort(toIso)}`;
+  }
+
+  function syncPresetButtons() {
+    dpPresetBtns.forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.preset === draftPeriod);
+    });
+  }
+
+  function renderCalendar() {
+    const year = viewDate.getUTCFullYear();
+    const month = viewDate.getUTCMonth();
+    dpMonthTitle.textContent = `${MONTHS_FULL[month]} ${year}`;
+    dpDays.innerHTML = "";
+
+    const firstDay = new Date(Date.UTC(year, month, 1));
+    const offset = (firstDay.getUTCDay() + 6) % 7; // Lunes = 0
+    const daysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+
+    for (let i = 0; i < offset; i++) {
+      const spacer = document.createElement("span");
+      dpDays.appendChild(spacer);
+    }
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const mm = String(month + 1).padStart(2, "0");
+      const dd = String(d).padStart(2, "0");
+      const iso = `${year}-${mm}-${dd}`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "dp-day";
+      btn.textContent = String(d);
+
+      if (draftFrom && iso === draftFrom) btn.classList.add("range-start");
+      if (draftTo && iso === draftTo) btn.classList.add("range-end");
+      if (draftFrom && draftTo && iso > draftFrom && iso < draftTo) {
+        btn.classList.add("in-range");
+      }
+
+      btn.addEventListener("click", () => {
+        draftPeriod = "custom";
+        syncPresetButtons();
+        if (pickingStart || !draftFrom) {
+          draftFrom = iso;
+          draftTo = iso;
+          pickingStart = false;
+        } else {
+          if (iso < draftFrom) {
+            draftTo = draftFrom;
+            draftFrom = iso;
+          } else {
+            draftTo = iso;
+          }
+          pickingStart = true;
+        }
+        renderCalendar();
+      });
+      dpDays.appendChild(btn);
+    }
+
+    dpHint.textContent =
+      draftFrom && draftTo ? `${draftFrom} → ${draftTo}` : "Elige fecha";
+  }
+
+  function closePopover() {
+    dpPopover.hidden = true;
+    dpTrigger.setAttribute("aria-expanded", "false");
+  }
+
+  function openPopover() {
+    draftPeriod = repPeriodSelect.value || "month";
+    draftFrom = repDateFrom.value || isoDateOffset(29);
+    draftTo = repDateTo.value || isoDateOffset(0);
+    const [y, m] = draftTo.split("-").map(Number);
+    viewDate = new Date(Date.UTC(y, m - 1, 1));
+    pickingStart = true;
+    syncPresetButtons();
+    renderCalendar();
+    dpPopover.hidden = false;
+    dpTrigger.setAttribute("aria-expanded", "true");
+  }
+
+  dpTrigger.addEventListener("click", () => {
+    if (dpPopover.hidden) openPopover();
+    else closePopover();
+  });
+
+  dpPresetBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.preset;
+      draftPeriod = p;
+      pickingStart = true;
+      if (p === "day") {
+        draftFrom = isoDateOffset(0);
+        draftTo = isoDateOffset(0);
+      } else if (p === "week") {
+        draftFrom = isoDateOffset(6);
+        draftTo = isoDateOffset(0);
+      } else if (p === "month") {
+        draftFrom = isoDateOffset(29);
+        draftTo = isoDateOffset(0);
+      }
+      syncPresetButtons();
+      renderCalendar();
+    });
+  });
+
+  dpPrev.addEventListener("click", () => {
+    viewDate = new Date(Date.UTC(viewDate.getUTCFullYear(), viewDate.getUTCMonth() - 1, 1));
+    renderCalendar();
+  });
+
+  dpNext.addEventListener("click", () => {
+    viewDate = new Date(Date.UTC(viewDate.getUTCFullYear(), viewDate.getUTCMonth() + 1, 1));
+    renderCalendar();
+  });
+
+  dpClose.addEventListener("click", closePopover);
+
+  dpApply.addEventListener("click", () => {
+    applyDatesToInputs(draftPeriod, draftFrom, draftTo);
+    closePopover();
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!dpPopover.hidden && !dpPopover.contains(e.target) && !dpTrigger.contains(e.target)) {
+      closePopover();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !dpPopover.hidden) {
+      closePopover();
+    }
+  });
+
+  // Inicializar con Mes (Últimos 30 días)
+  applyDatesToInputs("month", isoDateOffset(29), isoDateOffset(0));
 
   function buildReportsQuery(formatOverride) {
     const category = document.getElementById("rep-category").value;

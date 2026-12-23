@@ -243,22 +243,43 @@
           <option value="PDF">PDF</option>
         </select>
 
-        <label for="rep-period">Período</label>
-        <select id="rep-period">
-          <option value="day">Día</option>
-          <option value="week">Semana</option>
-          <option value="month" selected>Mes</option>
-          <option value="custom">Rango personalizado (fecha a fecha)</option>
-        </select>
+        <label for="date-picker-trigger">Período / Rango de Fechas</label>
+        <input id="rep-period" type="hidden" value="month" />
+        <input id="rep-date-from" type="hidden" value="" />
+        <input id="rep-date-to" type="hidden" value="" />
 
-        <div id="rep-date-row" class="btn-row">
-          <div style="flex:1;">
-            <label for="rep-date-from">Desde</label>
-            <input id="rep-date-from" class="mono" type="date" />
-          </div>
-          <div style="flex:1;">
-            <label for="rep-date-to">Hasta</label>
-            <input id="rep-date-to" class="mono" type="date" />
+        <div class="date-picker-wrap">
+          <button id="date-picker-trigger" class="date-picker-trigger" type="button" aria-expanded="false" aria-controls="date-picker-popover">
+            <span aria-hidden="true">📅</span>
+            <span id="date-picker-label" class="mono">Seleccionar período</span>
+            <span class="date-picker-caret" aria-hidden="true">▾</span>
+          </button>
+
+          <div id="date-picker-popover" class="date-picker-popover" role="dialog" aria-label="Selector de rango de fechas" hidden>
+            <div class="dp-presets">
+              <button type="button" class="dp-preset" data-preset="day">Día (Hoy)</button>
+              <button type="button" class="dp-preset" data-preset="week">Semana (Últimos 7 días)</button>
+              <button type="button" class="dp-preset active" data-preset="month">Mes (Últimos 30 días)</button>
+              <button type="button" class="dp-preset" data-preset="custom">Rango personalizado</button>
+            </div>
+            <div class="dp-calendar">
+              <div class="dp-cal-header">
+                <button type="button" id="dp-prev" class="dp-nav" aria-label="Mes anterior">◀</button>
+                <span id="dp-month-title" class="dp-month-title">—</span>
+                <button type="button" id="dp-next" class="dp-nav" aria-label="Mes siguiente">▶</button>
+              </div>
+              <div class="dp-weekdays">
+                <span>Lu</span><span>Ma</span><span>Mi</span><span>Ju</span><span>Vi</span><span>Sá</span><span>Do</span>
+              </div>
+              <div id="dp-days" class="dp-days"></div>
+              <div class="dp-footer">
+                <span id="dp-selection-hint" class="muted mono"></span>
+                <div class="dp-footer-btns">
+                  <button type="button" id="dp-close" class="btn-secondary">Cerrar</button>
+                  <button type="button" id="dp-apply">Aplicar</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
