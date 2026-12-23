@@ -464,6 +464,60 @@ button:hover {
   margin: 18px 0;
 }
 
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 14px;
+  flex-wrap: wrap;
+}
+
+.step-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--card-border);
+  background: #F9FAFB;
+}
+
+.step-item.active {
+  color: #0E1116;
+  border-color: #0E1116;
+  background: #FFFFFF;
+  font-weight: 600;
+}
+
+.step-item.done {
+  color: var(--emerald);
+  border-color: var(--emerald-border);
+  background: var(--emerald-soft);
+  font-weight: 600;
+}
+
+.step-arrow {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.btn-table {
+  width: auto;
+  margin-top: 0;
+  padding: 5px 10px;
+  font-size: 0.78rem;
+  background: #0E1116;
+  color: #FFFFFF;
+  border-radius: 6px;
+}
+
+.btn-table:hover {
+  background: #1F2937;
+}
+
 @media (max-width: 1080px) {
   .content-grid {
     grid-template-columns: 1fr;

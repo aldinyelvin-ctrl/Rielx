@@ -25,6 +25,17 @@
   const refreshHistoryBtn = document.getElementById("refresh-history-btn");
   const historyStatus = document.getElementById("history-status");
   const historyTbody = document.getElementById("history-tbody");
+  const verifyForm = document.getElementById("verify-form");
+  const verifyE2eInput = document.getElementById("verify-e2e");
+  const verifyMetaInput = document.getElementById("verify-meta");
+  const verifyTxHashInput = document.getElementById("verify-tx-hash");
+  const verifyStatusArea = document.getElementById("verify-status-area");
+  const verifyHttpCode = document.getElementById("verify-http-code");
+  const verifyResultLabel = document.getElementById("verify-result-label");
+  const verifyResponseJson = document.getElementById("verify-response-json");
+  const vstep1 = document.getElementById("vstep-1");
+  const vstep2 = document.getElementById("vstep-2");
+  const vstep3 = document.getElementById("vstep-3");
   const repBtn = document.getElementById("rep-export");
   const repOutput = document.getElementById("rep-output");
 
@@ -268,12 +279,38 @@
     return "badge badge-planned";
   }
 
+  function setVerifyStep(step) {
+    vstep1.className = "step-item";
+    vstep2.className = "step-item";
+    vstep3.className = "step-item";
+    if (step === 1) {
+      vstep1.classList.add("active");
+    } else if (step === 2) {
+      vstep1.classList.add("done");
+      vstep2.classList.add("active");
+    } else if (step === 3) {
+      vstep1.classList.add("done");
+      vstep2.classList.add("done");
+      vstep3.classList.add("done");
+    }
+  }
+
+  function preloadVerifyCard(item) {
+    verifyE2eInput.value = item.end_to_end_id || item.id || "";
+    verifyMetaInput.value = `${item.network || "—"} / ${item.symbol || item.asset || "—"} · ${item.amount != null ? item.amount : "—"}`;
+    verifyTxHashInput.value = "";
+    verifyStatusArea.hidden = true;
+    setVerifyStep(2);
+    document.getElementById("verificar-pago").scrollIntoView({ behavior: "smooth" });
+    verifyTxHashInput.focus();
+  }
+
   function renderHistoryRows(items) {
     historyTbody.innerHTML = "";
     if (!Array.isArray(items) || items.length === 0) {
       const tr = document.createElement("tr");
       const td = document.createElement("td");
-      td.colSpan = 5;
+      td.colSpan = 6;
       td.className = "empty-cell";
       td.textContent = "No hay solicitudes registradas en la sesión actual.";
       tr.appendChild(td);
@@ -304,10 +341,67 @@
       badge.textContent = item.status || "PENDING";
       tdStatus.appendChild(badge);
 
-      tr.append(tdE2e, tdAsset, tdAmount, tdRef, tdStatus);
+      const tdAction = document.createElement("td");
+      if (String(item.status || "").toUpperCase() === "PENDING") {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn-table";
+        btn.textContent = "Verificar";
+        btn.addEventListener("click", () => preloadVerifyCard(item));
+        tdAction.appendChild(btn);
+      } else {
+        tdAction.textContent = "—";
+      }
+
+      tr.append(tdE2e, tdAsset, tdAmount, tdRef, tdStatus, tdAction);
       historyTbody.appendChild(tr);
     });
   }
+
+  verifyForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const e2e = verifyE2eInput.value.trim();
+    const txHash = verifyTxHashInput.value.trim();
+    if (!e2e || !txHash) {
+      return;
+    }
+
+    const path = `/v1/payment-requests/${encodeURIComponent(e2e)}/verify`;
+    const rawBody = JSON.stringify({ tx_hash: txHash });
+    setVerifyStep(2);
+    verifyStatusArea.hidden = false;
+    verifyResponseJson.textContent = "Verificando transacción...";
+
+    try {
+      const headers = await computeHmacHeaders("POST", path, rawBody);
+      const response = await fetch(`${getBaseUrl()}${path}`, {
+        method: "POST",
+        headers,
+        body: rawBody,
+      });
+      const jsonBody = await response.json();
+
+      verifyHttpCode.textContent = String(response.status);
+      verifyHttpCode.className = "badge";
+      if (response.ok) {
+        verifyHttpCode.classList.add("badge-active");
+        setVerifyStep(3);
+        const st = (jsonBody && jsonBody.data && jsonBody.data.status) || "VERIFIED";
+        verifyResultLabel.textContent = ` ${e2e} (${st})`;
+        refreshPaymentHistory();
+      } else {
+        verifyHttpCode.classList.add(response.status === 409 ? "badge-planned" : "badge-error");
+        const errCode = (jsonBody && jsonBody.error && jsonBody.error.code) || "ERROR";
+        verifyResultLabel.textContent = ` ${errCode}`;
+      }
+      verifyResponseJson.textContent = JSON.stringify(jsonBody, null, 2);
+    } catch (err) {
+      verifyHttpCode.textContent = "ERR";
+      verifyHttpCode.className = "badge badge-error";
+      verifyResultLabel.textContent = " Error de red / CORS";
+      verifyResponseJson.textContent = String(err);
+    }
+  });
 
   async function refreshPaymentHistory() {
     historyStatus.textContent = "Consultando GET /v1/payment-requests...";

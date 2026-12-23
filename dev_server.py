@@ -15,8 +15,20 @@ from typing import Callable
 
 from flask import Flask, jsonify, request, send_from_directory
 
-from enterprise_auth import ApiKeyRecord, error_response
-from enterprise_v1_api import InMemoryEnterpriseStore, create_enterprise_v1_app
+from enterprise_auth import (
+    ApiKeyRecord,
+    error_response,
+    is_role_allowed,
+    verify_hmac_request,
+)
+from enterprise_v1_api import (
+    CREATE_PAYMENT_REQUEST_ROLES,
+    InMemoryEnterpriseStore,
+    create_enterprise_v1_app,
+)
+from blockchain_adapter_contract import BlockchainAdapterProtocol
+from solana_adapter import SolanaAdapter, SolanaAdapterError
+from stellar_adapter import StellarAdapter, StellarAdapterError
 
 PANEL_DIR = Path(__file__).resolve().parent / "panel_empresarial"
 
@@ -66,6 +78,7 @@ def create_dev_app(
     env: str | None = None,
     key_lookup: Callable[[str], ApiKeyRecord | None] | None = None,
     allowed_origins: frozenset[str] = ALLOWED_LOCAL_ORIGINS,
+    adapters: dict[str, BlockchainAdapterProtocol] | None = None,
 ) -> Flask:
     """Crea la app local de integración Panel <-> Enterprise V1."""
     resolved_env = (
@@ -77,6 +90,14 @@ def create_dev_app(
         )
 
     store = InMemoryEnterpriseStore()
+    resolved_adapters: dict[str, BlockchainAdapterProtocol] = (
+        dict(adapters)
+        if adapters is not None
+        else {
+            "STELLAR": StellarAdapter(env=resolved_env),
+            "SOLANA": SolanaAdapter(env=resolved_env),
+        }
+    )
 
     if key_lookup is None:
         # Clave efímera generada en memoria solo para la sesión local.
@@ -128,6 +149,153 @@ def create_dev_app(
     def list_payment_requests():
         items = list(store.payment_requests.values())
         return jsonify({"success": True, "data": items}), 200
+
+    @app.post("/v1/payment-requests/<end_to_end_id>/verify")
+    def verify_payment_request(end_to_end_id: str):
+        key_id = request.headers.get("X-Rielx-Key", "").strip()
+        timestamp = request.headers.get("X-Rielx-Timestamp")
+        signature = request.headers.get("X-Rielx-Signature")
+        raw_body = request.get_data()
+
+        key_record = resolved_lookup(key_id) if key_id else None
+        ok, auth_reason = verify_hmac_request(
+            key_record=key_record,
+            timestamp=timestamp,
+            signature=signature,
+            method=request.method,
+            path=request.path,
+            body=raw_body,
+        )
+        if not ok or key_record is None:
+            return error_response("UNAUTHORIZED", auth_reason, status_code=401)
+
+        if not is_role_allowed(key_record.role, CREATE_PAYMENT_REQUEST_ROLES):
+            return error_response(
+                "FORBIDDEN",
+                f"Rol {key_record.role} no autorizado para verificar pagos",
+                status_code=403,
+            )
+
+        target = None
+        for rec in store.payment_requests.values():
+            if rec.get("end_to_end_id") == end_to_end_id or rec.get("id") == end_to_end_id:
+                if rec.get("tenant_id") == key_record.tenant_id:
+                    target = rec
+                    break
+        if target is None:
+            return error_response(
+                "NOT_FOUND",
+                f"Solicitud no encontrada: {end_to_end_id}",
+                status_code=404,
+            )
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return error_response(
+                "INVALID_TX_HASH",
+                "Cuerpo JSON inválido",
+                status_code=400,
+            )
+        tx_hash = payload.get("tx_hash")
+        if not isinstance(tx_hash, str) or not tx_hash.strip():
+            return error_response(
+                "INVALID_TX_HASH",
+                "El campo tx_hash es obligatorio",
+                status_code=400,
+            )
+        tx_hash = tx_hash.strip()
+
+        # Idempotencia: si ya está VERIFIED con el mismo tx_hash, devolver el comprobante guardado.
+        if (
+            target.get("status") == "VERIFIED"
+            and target.get("verified_tx_hash") == tx_hash
+        ):
+            return jsonify({"success": True, "data": target}), 200
+
+        network = str(target.get("network", "")).upper()
+        adapter = resolved_adapters.get(network)
+        if adapter is None:
+            return error_response(
+                "UNSUPPORTED_NETWORK",
+                f"Adaptador de verificación no configurado para red {network}",
+                status_code=503,
+            )
+
+        expected_dest = str(
+            payload.get("destination")
+            or target.get("destination")
+            or os.environ.get(f"RIELX_{network}_DESTINATION", "")
+        )
+        try:
+            result = adapter.verify_transaction(
+                tx_hash,
+                expected_destination=expected_dest,
+                expected_amount=str(target["amount"]),
+                asset_id=str(target["asset_id"]),
+                expected_source=payload.get("source"),
+            )
+        except (StellarAdapterError, SolanaAdapterError) as exc:
+            return error_response(
+                exc.code,
+                exc.message,
+                status_code=422,
+                details={"network": network, "tx_hash": tx_hash},
+            )
+        except Exception as exc:
+            return error_response(
+                "VERIFICATION_ERROR",
+                str(exc),
+                status_code=503,
+                details={"network": network, "tx_hash": tx_hash},
+            )
+
+        if result.verified:
+            delivered_amount = (
+                result.provider_results[0].delivered_amount
+                if result.provider_results and result.provider_results[0].delivered_amount is not None
+                else str(target["amount"])
+            )
+            target["status"] = "VERIFIED"
+            target["verified_tx_hash"] = tx_hash
+            target["verification"] = {
+                "network": result.network,
+                "asset_id": result.asset_id,
+                "tx_hash": result.tx_hash,
+                "delivered_amount": str(delivered_amount),
+                "discrepancy_detected": result.discrepancy_detected,
+                "providers": [
+                    {
+                        "provider_name": p.provider_name,
+                        "verified": p.verified,
+                        "delivered_amount": p.delivered_amount,
+                        "ledger_index": p.ledger_index,
+                        "raw_status": p.raw_status,
+                    }
+                    for p in result.provider_results
+                ],
+            }
+            return jsonify({"success": True, "data": target}), 200
+
+        reason = (result.discrepancy_reason or "VERIFICATION_FAILED").strip()
+        if reason == "TX_NOT_FOUND":
+            status_code = 404
+        elif reason == "TX_PENDING":
+            status_code = 409
+        else:
+            status_code = 422
+
+        return error_response(
+            reason,
+            f"La transacción no pudo verificarse: {reason}",
+            status_code=status_code,
+            details={
+                "end_to_end_id": target.get("end_to_end_id"),
+                "network": network,
+                "asset_id": target.get("asset_id"),
+                "tx_hash": tx_hash,
+                "discrepancy_detected": result.discrepancy_detected,
+            },
+        )
 
     @app.get("/v1/webhook-endpoints")
     def list_webhook_endpoints():

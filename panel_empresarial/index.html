@@ -154,6 +154,37 @@
         </div>
       </section>
 
+      <section class="card" id="verificar-pago">
+        <h2>Verificar Pago Recibido <span class="badge badge-active">tx_hash</span></h2>
+        <div class="stepper" aria-label="Progreso de verificación">
+          <span id="vstep-1" class="step-item active">1. Solicitud (PENDING)</span>
+          <span class="step-arrow">→</span>
+          <span id="vstep-2" class="step-item">2. Hash en cadena</span>
+          <span class="step-arrow">→</span>
+          <span id="vstep-3" class="step-item">3. Verificado (VERIFIED)</span>
+        </div>
+        <form id="verify-form">
+          <label for="verify-e2e">end_to_end_id</label>
+          <input id="verify-e2e" class="mono" type="text" placeholder="Ej. E2E-..." required />
+
+          <label for="verify-meta">Red / Activo / Importe</label>
+          <input id="verify-meta" class="mono" type="text" placeholder="Selecciona una fila PENDING o ingresa manualmente" readonly />
+
+          <label for="verify-tx-hash">Hash / Firma de transacción (tx_hash)</label>
+          <input id="verify-tx-hash" class="mono" type="text" placeholder="Pega el tx_hash en cadena" required />
+
+          <button type="submit">Verificar Pago en Cadena</button>
+        </form>
+
+        <div id="verify-status-area" class="list" hidden>
+          <div>
+            HTTP <span id="verify-http-code" class="badge badge-active">—</span>
+            <span id="verify-result-label" class="mono"></span>
+          </div>
+          <pre id="verify-response-json" class="response-box mono"></pre>
+        </div>
+      </section>
+
       <section class="card" id="conciliacion">
         <h2>Conciliación de Solo Lectura <span class="badge badge-planned">Read-Only</span></h2>
         <div class="list">
@@ -218,11 +249,12 @@
                 <th>Importe</th>
                 <th>Referencia Interna</th>
                 <th>Estado</th>
+                <th>Acción</th>
               </tr>
             </thead>
             <tbody id="history-tbody">
               <tr>
-                <td colspan="5" class="empty-cell">No hay solicitudes registradas en la sesión actual.</td>
+                <td colspan="6" class="empty-cell">No hay solicitudes registradas en la sesión actual.</td>
               </tr>
             </tbody>
           </table>
