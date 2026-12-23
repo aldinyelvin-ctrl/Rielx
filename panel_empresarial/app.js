@@ -17,6 +17,7 @@
   const sessionTenant = document.getElementById("session-tenant");
   const sessionRole = document.getElementById("session-role");
   const logoutBtn = document.getElementById("logout-btn");
+  const sidebarLogoutBtn = document.getElementById("sidebar-logout-btn");
 
   const prForm = document.getElementById("pr-form");
   const prNetwork = document.getElementById("pr-network");
@@ -95,6 +96,7 @@
       if (sidebarUserEmail) sidebarUserEmail.textContent = user.email || "";
       if (sidebarUserTenant) sidebarUserTenant.textContent = user.tenant_id || "";
       if (sidebarUserRole) sidebarUserRole.textContent = user.role || "";
+      if (verifyE2eInput) verifyE2eInput.value = "";
       if (loginScreen) loginScreen.hidden = true;
       if (appShell) appShell.hidden = false;
       if (loginFeedback) loginFeedback.textContent = "";
@@ -102,6 +104,14 @@
       sessionStatus.textContent = "Sesión activa (cookie HttpOnly + CSRF en memoria).";
     } else {
       csrfToken = "";
+      lastResponseId = "";
+      lastResponseJson = "";
+      if (sidebarUserEmail) sidebarUserEmail.textContent = "—";
+      if (sidebarUserTenant) sidebarUserTenant.textContent = "—";
+      if (sidebarUserRole) sidebarUserRole.textContent = "—";
+      if (verifyE2eInput) verifyE2eInput.value = "";
+      if (verifyMetaInput) verifyMetaInput.value = "";
+      if (verifyTxHashInput) verifyTxHashInput.value = "";
       if (loginScreen) loginScreen.hidden = false;
       if (appShell) appShell.hidden = true;
       sessionUserInfo.hidden = true;
@@ -169,13 +179,16 @@
     }
   });
 
-  logoutBtn.addEventListener("click", async () => {
+  async function handleLogout() {
     try {
       await panelFetch("/panel/api/auth/logout", { method: "POST" });
     } finally {
       applySessionUi(null, "");
     }
-  });
+  }
+
+  if (logoutBtn) logoutBtn.addEventListener("click", handleLogout);
+  if (sidebarLogoutBtn) sidebarLogoutBtn.addEventListener("click", handleLogout);
 
   hydrateSession();
 

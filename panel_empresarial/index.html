@@ -17,7 +17,9 @@
       <img src="assets/login-bridge.jpeg" alt="" class="login-visual-img" aria-hidden="true" />
       <div class="login-visual-overlay"></div>
       <div class="login-visual-content">
-        <img src="assets/rielx-logo-white.png" alt="RIELX" class="login-logo" />
+        <div class="login-visual-center">
+          <img src="assets/rielx-logo-white.png" alt="RIELX" class="login-logo-center" />
+        </div>
         <div class="login-visual-footer">
           <div class="login-visual-eyebrow">INFRAESTRUCTURA DE RIELES B2B</div>
           <h2 class="login-visual-title">Pagos no custodiales verificables con trazabilidad de auditoría.</h2>
@@ -31,7 +33,7 @@
         <img src="assets/rielx-logo-dark.png" alt="RIELX" class="login-card-logo-mobile" />
         <div class="login-eyebrow">/01 ACCESO AL PANEL</div>
         <h1 class="login-heading">Acceso al Panel</h1>
-        <p class="login-subtitle">Ingresa con tus credenciales empresariales de tenant.</p>
+        <p class="login-subtitle">Ingresa con tus credenciales empresariales del tenant.</p>
 
         <form id="panel-login-form" class="login-form">
           <label for="login-email">Email</label>
@@ -39,6 +41,11 @@
 
           <label for="login-password">Password</label>
           <input id="login-password" type="password" placeholder="••••••••••••" autocomplete="current-password" required />
+
+          <label class="checkbox-row" for="remember-session">
+            <input id="remember-session" type="checkbox" />
+            <span>Recordar sesión</span>
+          </label>
 
           <button type="submit" class="btn-primary login-submit">Iniciar Sesión</button>
         </form>
@@ -56,6 +63,10 @@
   <!-- SHELL AUTENTICADO DEL PANEL EMPRESARIAL -->
   <div id="app-shell" class="app-shell" hidden>
     <aside class="sidebar">
+      <div class="sidebar-bridge-bg" aria-hidden="true">
+        <img src="assets/sidebar-bridge.jpeg" alt="" class="sidebar-bridge-img" />
+        <div class="sidebar-bridge-fade"></div>
+      </div>
       <div class="brand-wrap">
         <img src="assets/rielx-logo-white.png" alt="RIELX" class="brand-logo" />
         <span class="brand-sub">Enterprise V1</span>
@@ -91,13 +102,14 @@
           <option value="development">Development (Testnet)</option>
           <option value="sandbox">Sandbox (Testnet)</option>
         </select>
+        <button id="sidebar-logout-btn" class="sidebar-logout-btn" type="button">Cerrar sesión</button>
       </div>
     </aside>
 
     <main class="main">
       <header class="page-header">
         <div>
-          <div class="page-eyebrow">RIELX · PANEL EMPRESARIAL</div>
+          <div class="page-eyebrow">INFRAESTRUCTURA DE RIELES B2B</div>
           <h1>Panel Empresarial</h1>
         </div>
         <div class="header-actions">
@@ -108,8 +120,7 @@
 
       <!-- VISTA /02: RESUMEN -->
       <section class="view" id="view-resumen" data-view="resumen">
-        <div class="hero-bridge">
-          <img src="assets/header-bridge.jpeg" alt="" class="hero-bridge-img" aria-hidden="true" />
+        <div class="hero-bridge hero-bridge-container">
           <div class="hero-bridge-overlay"></div>
           <div class="hero-bridge-content">
             <div class="hero-eyebrow">/01 INFRAESTRUCTURA DE RIELES</div>
@@ -312,15 +323,15 @@
               <span class="step-arrow">→</span>
               <span id="vstep-3" class="step-item">3. Verificado</span>
             </div>
-            <form id="verify-form">
+            <form id="verify-form" autocomplete="off">
               <label for="verify-e2e">end_to_end_id</label>
-              <input id="verify-e2e" class="mono" type="text" placeholder="Ej. E2E-..." required />
+              <input id="verify-e2e" class="mono" type="text" placeholder="Ej. E2E-..." autocomplete="off" value="" required />
 
               <label for="verify-meta">Red / Activo / Importe</label>
-              <input id="verify-meta" class="mono" type="text" placeholder="Selecciona una fila PENDING" readonly />
+              <input id="verify-meta" class="mono" type="text" placeholder="Selecciona una fila PENDING" autocomplete="off" readonly />
 
               <label for="verify-tx-hash">Hash / Firma de transacción (tx_hash)</label>
-              <input id="verify-tx-hash" class="mono" type="text" placeholder="Pega el tx_hash en cadena" required />
+              <input id="verify-tx-hash" class="mono" type="text" placeholder="Pega el tx_hash en cadena" autocomplete="off" required />
 
               <button type="submit" class="btn-primary">Verificar Pago en Cadena</button>
             </form>
