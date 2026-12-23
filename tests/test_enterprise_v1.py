@@ -120,7 +120,7 @@ def test_enterprise_v1_validates_assets_decimals_and_expiration():
 
     # Red no activa -> UNSUPPORTED_NETWORK
     b_net = {
-        "network": "STELLAR",
+        "network": "ETHEREUM",
         "asset": "USDC",
         "amount": "10.00",
         "internal_reference": "inv-n",

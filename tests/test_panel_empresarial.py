@@ -18,7 +18,8 @@ def test_panel_empresarial_mvp_files_and_contracts():
     assert "Mainnet" in html
     assert "POST /v1/payment-requests" in html
     assert "XRPL (ACTIVE)" in html
-    assert "STELLAR (PLANNED)" in html
+    assert "STELLAR (ACTIVE - Testnet)" in html
+    assert "ETHEREUM (PLANNED)" in html
     assert "OPEN | UNDER_REVIEW | RESOLVED | REJECTED" in html
     for fmt in ("JSON", "CSV", "TXT", "PDF"):
         assert fmt in html

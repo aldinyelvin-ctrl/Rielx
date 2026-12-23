@@ -16,21 +16,22 @@ from blockchain_adapter_contract import (
 )
 
 
-def test_only_xrpl_is_active_by_default():
+def test_only_xrpl_and_stellar_are_active_by_default():
     active = list_assets(active_only=True)
-    assert len(active) == 3
-    assert all(item.network == "XRPL" for item in active)
-    assert {item.symbol for item in active} == {"XRP", "RLUSD", "USDC"}
+    assert len(active) == 5
+    assert {item.network for item in active} == {"XRPL", "STELLAR"}
+    assert {item.symbol for item in active if item.network == "XRPL"} == {"XRP", "RLUSD", "USDC"}
+    assert {item.symbol for item in active if item.network == "STELLAR"} == {"XLM", "USDC"}
 
 
 def test_planned_networks_rejected_when_require_active():
-    for net, sym in [("STELLAR", "USDC"), ("ETHEREUM", "USDC"), ("SOLANA", "USDC")]:
+    for net, sym in [("ETHEREUM", "USDC"), ("SOLANA", "USDC")]:
         with pytest.raises(AssetCatalogError) as exc_info:
             get_asset_spec(net, sym, require_active=True)
         assert exc_info.value.code == "UNSUPPORTED_NETWORK"
 
-    stellar_usdc = get_asset_spec("STELLAR", "USDC", require_active=False)
-    assert stellar_usdc.status == "PLANNED"
+    stellar_usdc = get_asset_spec("STELLAR", "USDC", require_active=True)
+    assert stellar_usdc.status == "ACTIVE"
     assert stellar_usdc.decimals == 7
 
 

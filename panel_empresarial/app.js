@@ -6,6 +6,8 @@
   const hmacSecretInput = document.getElementById("hmac-secret");
 
   const prForm = document.getElementById("pr-form");
+  const prNetwork = document.getElementById("pr-network");
+  const prAsset = document.getElementById("pr-asset");
   const prList = document.getElementById("pr-list");
   const prStatusArea = document.getElementById("pr-status-area");
   const prHttpCode = document.getElementById("pr-http-code");
@@ -89,6 +91,31 @@
       prHttpCode.classList.add("badge-error");
     }
   }
+
+  const NETWORK_ASSETS = {
+    XRPL: [
+      { value: "XRP", label: "XRP (ACTIVE)" },
+      { value: "RLUSD", label: "RLUSD (ACTIVE)" },
+      { value: "USDC", label: "USDC (ACTIVE)" },
+    ],
+    STELLAR: [
+      { value: "XLM", label: "XLM (ACTIVE)" },
+      { value: "USDC", label: "USDC (ACTIVE)" },
+    ],
+  };
+
+  function syncAssetsForNetwork() {
+    const assets = NETWORK_ASSETS[prNetwork.value] || NETWORK_ASSETS.XRPL;
+    prAsset.innerHTML = "";
+    assets.forEach((a) => {
+      const opt = document.createElement("option");
+      opt.value = a.value;
+      opt.textContent = a.label;
+      prAsset.appendChild(opt);
+    });
+  }
+
+  prNetwork.addEventListener("change", syncAssetsForNetwork);
 
   envSelector.addEventListener("change", () => {
     const label =

@@ -56,14 +56,22 @@ _ASSET_CATALOG: tuple[AssetSpec, ...] = (
         decimals=6,
         status="ACTIVE",
     ),
-    # Fase 2: Stellar (planificada)
+    # Fase 2: Stellar Testnet (activa en development/sandbox)
+    AssetSpec(
+        asset_id="stellar:XLM:native",
+        network="STELLAR",
+        symbol="XLM",
+        issuer_or_contract=None,
+        decimals=7,
+        status="ACTIVE",
+    ),
     AssetSpec(
         asset_id="stellar:USDC:issuer",
         network="STELLAR",
         symbol="USDC",
         issuer_or_contract="STELLAR_USDC_ISSUER",
         decimals=7,
-        status="PLANNED",
+        status="ACTIVE",
     ),
     # Fase 3: Ethereum (planificada)
     AssetSpec(
