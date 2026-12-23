@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
+from asset_catalog import AssetCatalogError, get_asset_spec, validate_amount
 from db_pool import create_connection_pool
 from enterprise_auth import (
     CREATE_PAYMENT_REQUEST_ROLES,
@@ -35,9 +36,21 @@ from enterprise_auth import (
 )
 from enterprise_v1_api import (
     InMemoryEnterpriseStore,
+    _canonical_request_hash,
+    _parse_iso_future,
     create_enterprise_v1_app,
 )
 from enterprise_v1_store import EnterpriseStoreProtocol, PostgresEnterpriseStore
+from panel_auth import (
+    PUBLIC_LOGIN_ERROR,
+    SESSION_COOKIE_NAME,
+    InMemoryPanelAuthStore,
+    PanelAuthStoreProtocol,
+    PostgresPanelAuthStore,
+    attach_session_cookie,
+    clear_session_cookie,
+    require_panel_session,
+)
 from phase6_postgres_stores import (
     PostgresReconciliationStore,
     PostgresReportStore,
@@ -70,7 +83,7 @@ ALLOWED_LOCAL_ORIGINS: frozenset[str] = frozenset(
 
 ALLOWED_METHODS = "GET, POST, OPTIONS"
 ALLOWED_HEADERS = (
-    "Content-Type, Idempotency-Key, X-Rielx-Key, "
+    "Content-Type, Idempotency-Key, X-CSRF-Token, X-Rielx-Key, "
     "X-Rielx-Timestamp, X-Rielx-Nonce, X-Rielx-Signature"
 )
 
@@ -83,6 +96,7 @@ def _apply_local_cors(app: Flask, allowed_origins: frozenset[str]) -> None:
             resp = app.make_default_options_response()
             if origin in allowed_origins:
                 resp.headers["Access-Control-Allow-Origin"] = origin
+                resp.headers["Access-Control-Allow-Credentials"] = "true"
                 resp.headers["Vary"] = "Origin"
                 resp.headers["Access-Control-Allow-Methods"] = ALLOWED_METHODS
                 resp.headers["Access-Control-Allow-Headers"] = ALLOWED_HEADERS
@@ -94,6 +108,7 @@ def _apply_local_cors(app: Flask, allowed_origins: frozenset[str]) -> None:
         origin = request.headers.get("Origin", "")
         if origin in allowed_origins:
             response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Credentials"] = "true"
             response.headers["Vary"] = "Origin"
             response.headers["Access-Control-Allow-Methods"] = ALLOWED_METHODS
             response.headers["Access-Control-Allow-Headers"] = ALLOWED_HEADERS
@@ -193,6 +208,7 @@ def create_dev_app(
     audit_store: Any | None = None,
     auth_store: Any | None = None,
     secret_decryptor: Callable[[str], str] | None = None,
+    panel_auth_store: PanelAuthStoreProtocol | None = None,
 ) -> Flask:
     """Crea la app local de integración Panel <-> Enterprise V1."""
     resolved_env = (
@@ -245,6 +261,11 @@ def create_dev_app(
                 else None
             )
         )
+        active_panel_auth_store: PanelAuthStoreProtocol = (
+            panel_auth_store
+            if panel_auth_store is not None
+            else PostgresPanelAuthStore(pool=pool, env=resolved_env)
+        )
     else:
         active_store = store if store is not None else InMemoryEnterpriseStore()
         active_webhook_store = webhook_store
@@ -252,6 +273,9 @@ def create_dev_app(
         active_report_store = report_store
         active_audit_store = audit_store
         active_auth_store = auth_store
+        active_panel_auth_store = (
+            panel_auth_store if panel_auth_store is not None else InMemoryPanelAuthStore()
+        )
 
     _ = active_audit_store
 
@@ -394,7 +418,7 @@ def create_dev_app(
 
     @app.get("/<path:filename>")
     def serve_panel_asset(filename: str):
-        if filename.startswith("v1/"):
+        if filename.startswith(("v1/", "panel/")):
             return error_response(
                 "NOT_FOUND",
                 f"Endpoint no encontrado: /{filename}",
@@ -409,35 +433,132 @@ def create_dev_app(
             )
         return send_from_directory(PANEL_DIR, filename)
 
-    # --- Endpoints locales de lectura alineados con openapi_v1.json ---
-    @app.get("/v1/payment-requests")
-    def list_payment_requests():
-        key_record, auth_err = require_v1_auth(
-            key_lookup=resolved_lookup,
-            allowed_roles=READ_V1_ROLES,
-            replay_cache=resolved_replay_cache,
-            require_nonce=resolved_require_nonce,
+    # --- Helpers internos compartidos entre /v1/* (API_KEY) y /panel/api/* (USER) ---
+    def _handle_create_payment_request(
+        *,
+        tenant_id: str,
+        actor_type: str,
+        actor_id: str,
+    ):
+        req_id = str(uuid.uuid4())
+        idem_key = request.headers.get("Idempotency-Key", "").strip()
+        if not idem_key:
+            return error_response(
+                "INVALID_AMOUNT",
+                "Header Idempotency-Key es obligatorio",
+                status_code=400,
+                details={"header": "Idempotency-Key"},
+                request_id=req_id,
+            )
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return error_response(
+                "INVALID_AMOUNT",
+                "Cuerpo JSON inválido",
+                status_code=400,
+                request_id=req_id,
+            )
+
+        req_hash = _canonical_request_hash(payload)
+        existing = active_store.get_idempotency(tenant_id, idem_key)
+        if existing is not None:
+            saved_hash, _, saved_body = existing
+            if saved_hash != req_hash:
+                return error_response(
+                    "IDEMPOTENCY_CONFLICT",
+                    "Idempotency-Key reutilizada con un payload diferente",
+                    status_code=409,
+                    details={"idempotency_key": idem_key},
+                    request_id=req_id,
+                )
+            return jsonify(saved_body), 200
+
+        network = payload.get("network", "")
+        symbol = payload.get("asset") or payload.get("symbol") or ""
+        amount_raw = payload.get("amount")
+
+        try:
+            asset_spec = get_asset_spec(network, symbol, require_active=True)
+            validated_amount = validate_amount(amount_raw, asset_spec)
+        except AssetCatalogError as exc:
+            return error_response(
+                exc.code,
+                exc.message,
+                status_code=422,
+                request_id=req_id,
+            )
+
+        expires_dt = _parse_iso_future(payload.get("expires_at"), datetime.now(timezone.utc))
+        if expires_dt is None:
+            return error_response(
+                "INVALID_EXPIRATION",
+                "expires_at debe ser una fecha ISO-8601 futura",
+                status_code=422,
+                request_id=req_id,
+            )
+
+        internal_ref = payload.get("internal_reference")
+        if not isinstance(internal_ref, str) or not internal_ref.strip():
+            return error_response(
+                "INVALID_AMOUNT",
+                "internal_reference es obligatorio",
+                status_code=422,
+                details={"field": "internal_reference"},
+                request_id=req_id,
+            )
+
+        end_to_end_id = payload.get("end_to_end_id")
+        if not isinstance(end_to_end_id, str) or not end_to_end_id.strip():
+            end_to_end_id = f"E2E-{uuid.uuid4().hex[:16].upper()}"
+        else:
+            end_to_end_id = end_to_end_id.strip()
+
+        pr_id = f"pr_{uuid.uuid4().hex[:20]}"
+        record = {
+            "id": pr_id,
+            "tenant_id": tenant_id,
+            "network": asset_spec.network,
+            "symbol": asset_spec.symbol,
+            "asset_id": asset_spec.asset_id,
+            "amount": str(validated_amount),
+            "internal_reference": internal_ref.strip(),
+            "commercial_reference": payload.get("commercial_reference"),
+            "return_url": payload.get("return_url"),
+            "end_to_end_id": end_to_end_id,
+            "status": "PENDING",
+            "expires_at": expires_dt.isoformat(),
+            "non_custodial": True,
+        }
+        response_body = {"success": True, "data": record}
+        active_store.save_payment_request_with_idempotency(
+            tenant_id=tenant_id,
+            idempotency_key=idem_key,
+            request_hash=req_hash,
+            payment_request=record,
+            status_code=201,
+            response_body=response_body,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            req_id=req_id,
         )
-        if auth_err is not None or key_record is None:
-            return auth_err
+        return jsonify(response_body), 201
+
+    def _handle_list_payment_requests(*, tenant_id: str):
         items = [
             _normalize_record_dates(rec)
-            for rec in active_store.list_payment_requests(key_record.tenant_id)
+            for rec in active_store.list_payment_requests(tenant_id)
         ]
         return jsonify({"success": True, "data": items}), 200
 
-    @app.post("/v1/payment-requests/<end_to_end_id>/verify")
-    def verify_payment_request(end_to_end_id: str):
-        key_record, auth_err = require_v1_auth(
-            key_lookup=resolved_lookup,
-            allowed_roles=CREATE_PAYMENT_REQUEST_ROLES,
-            replay_cache=resolved_replay_cache,
-            require_nonce=resolved_require_nonce,
-        )
-        if auth_err is not None or key_record is None:
-            return auth_err
-
-        target = active_store.get_payment_request(key_record.tenant_id, end_to_end_id)
+    def _handle_verify_payment_request(
+        end_to_end_id: str,
+        *,
+        tenant_id: str,
+        actor_type: str,
+        actor_id: str,
+    ):
+        target = active_store.get_payment_request(tenant_id, end_to_end_id)
         if target is None:
             return error_response(
                 "NOT_FOUND",
@@ -549,7 +670,7 @@ def create_dev_app(
                 subscribed_ids = [
                     ep["id"]
                     for ep in active_webhook_store.list_endpoints(
-                        key_record.tenant_id, enabled_only=True
+                        tenant_id, enabled_only=True
                     )
                     if "payment.verified" in (ep.get("events") or ["payment.verified"])
                 ]
@@ -557,22 +678,22 @@ def create_dev_app(
                 subscribed_ids = [
                     ep_id
                     for ep_id, ep_meta in webhook_endpoints.items()
-                    if ep_meta["tenant_id"] == key_record.tenant_id
+                    if ep_meta["tenant_id"] == tenant_id
                     and ep_meta["enabled"]
                     and "payment.verified" in ep_meta["events"]
                 ]
 
             try:
                 ver_result = active_store.mark_payment_verified(
-                    tenant_id=key_record.tenant_id,
+                    tenant_id=tenant_id,
                     end_to_end_id=str(target["end_to_end_id"]),
                     tx_hash=tx_hash,
                     delivered_amount=str(delivered_amount),
                     evidence=verification_evidence,
                     outbox_payload=outbox_payload,
                     subscribed_endpoint_ids=subscribed_ids,
-                    actor_type="API_KEY",
-                    actor_id=key_record.key_id,
+                    actor_type=actor_type,
+                    actor_id=actor_id,
                 )
             except StorageConflictError as exc:
                 return error_response(
@@ -613,13 +734,13 @@ def create_dev_app(
                 active_recon_store.save_run(
                     {
                         "run_id": run_id,
-                        "tenant_id": key_record.tenant_id,
+                        "tenant_id": tenant_id,
                         "checked_payments": 1,
                         "checked_requests": 1,
                     }
                 )
                 active_recon_store.record_discrepancy(
-                    tenant_id=key_record.tenant_id,
+                    tenant_id=tenant_id,
                     discrepancy_id=disc_id,
                     run_id=run_id,
                     disc_type=reason,
@@ -635,8 +756,8 @@ def create_dev_app(
                         "tx_hash": tx_hash,
                     },
                     related_request_id=target.get("id"),
-                    actor_type="API_KEY",
-                    actor_id=key_record.key_id,
+                    actor_type=actor_type,
+                    actor_id=actor_id,
                 )
             else:
                 reconciliation_discrepancies.append(
@@ -670,17 +791,7 @@ def create_dev_app(
             },
         )
 
-    @app.post("/v1/webhook-endpoints")
-    def create_webhook_endpoint():
-        key_record, auth_err = require_v1_auth(
-            key_lookup=resolved_lookup,
-            allowed_roles=WRITE_WEBHOOK_ROLES,
-            replay_cache=resolved_replay_cache,
-            require_nonce=resolved_require_nonce,
-        )
-        if auth_err is not None or key_record is None:
-            return auth_err
-
+    def _handle_create_webhook_endpoint(*, tenant_id: str):
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return error_response(
@@ -715,7 +826,7 @@ def create_dev_app(
             active_webhook_store.save_endpoint(
                 {
                     "id": ep_id,
-                    "tenant_id": key_record.tenant_id,
+                    "tenant_id": tenant_id,
                     "url": url.strip(),
                     "active_secret": active_secret,
                     "previous_secret": None,
@@ -726,7 +837,7 @@ def create_dev_app(
         else:
             webhook_secrets[ep_id] = WebhookEndpoint(
                 id=ep_id,
-                tenant_id=key_record.tenant_id,
+                tenant_id=tenant_id,
                 url=url.strip(),
                 active_secret=active_secret,
                 previous_secret=None,
@@ -734,7 +845,7 @@ def create_dev_app(
             )
         public_meta = {
             "id": ep_id,
-            "tenant_id": key_record.tenant_id,
+            "tenant_id": tenant_id,
             "url": url.strip(),
             "events": clean_events,
             "enabled": True,
@@ -746,70 +857,57 @@ def create_dev_app(
             webhook_endpoints[ep_id] = public_meta
         return jsonify({"success": True, "data": public_meta}), 201
 
-    @app.get("/v1/webhook-endpoints")
-    def list_webhook_endpoints():
-        key_record, auth_err = require_v1_auth(
-            key_lookup=resolved_lookup,
-            allowed_roles=READ_V1_ROLES,
-            replay_cache=resolved_replay_cache,
-            require_nonce=resolved_require_nonce,
-        )
-        if auth_err is not None or key_record is None:
-            return auth_err
+    def _handle_list_webhook_endpoints(*, tenant_id: str):
         if active_webhook_store is not None:
             items = [
                 _normalize_record_dates(ep)
-                for ep in active_webhook_store.list_endpoints(key_record.tenant_id)
+                for ep in active_webhook_store.list_endpoints(tenant_id)
             ]
         else:
             items = [
                 ep
                 for ep in webhook_endpoints.values()
-                if ep.get("tenant_id") == key_record.tenant_id
+                if ep.get("tenant_id") == tenant_id
             ]
         return jsonify({"success": True, "data": items}), 200
 
-    @app.get("/v1/webhook-deliveries")
-    def list_webhook_deliveries():
-        key_record, auth_err = require_v1_auth(
-            key_lookup=resolved_lookup,
-            allowed_roles=READ_V1_ROLES,
-            replay_cache=resolved_replay_cache,
-            require_nonce=resolved_require_nonce,
-        )
-        if auth_err is not None or key_record is None:
-            return auth_err
+    def _handle_list_webhook_deliveries(*, tenant_id: str):
         if active_webhook_store is not None:
             items = [
                 _normalize_delivery(d)
-                for d in active_webhook_store.list_deliveries(key_record.tenant_id)
+                for d in active_webhook_store.list_deliveries(tenant_id)
             ]
         else:
             items = [
                 _normalize_delivery(d)
                 for d in webhook_deliveries
-                if d.get("tenant_id") == key_record.tenant_id
+                if d.get("tenant_id") == tenant_id
             ]
         return jsonify({"success": True, "data": items}), 200
 
-    @app.get("/v1/reconciliation/runs")
-    def list_reconciliation_runs():
-        key_record, auth_err = require_v1_auth(
-            key_lookup=resolved_lookup,
-            allowed_roles=READ_V1_ROLES,
-            replay_cache=resolved_replay_cache,
-            require_nonce=resolved_require_nonce,
-        )
-        if auth_err is not None or key_record is None:
-            return auth_err
+    def _handle_list_reconciliation_runs(*, tenant_id: str):
         if active_recon_store is not None:
             items = [
                 _normalize_record_dates(r)
-                for r in active_recon_store.list_runs(key_record.tenant_id)
+                for r in active_recon_store.list_runs(tenant_id)
             ]
         else:
             items = []
         return jsonify({"success": True, "data": items}), 200
+
+    def _handle_list_reconciliation_discrepancies(*, tenant_id: str):
+        if active_recon_store is not None:
+            items = [
+                _normalize_record_dates(d)
+                for d in active_recon_store.list_discrepancies(tenant_id)
+            ]
+        else:
+            items = [
+                d
+                for d in reconciliation_discrepancies
+                if d.get("tenant_id") == tenant_id
+            ]
+        return jsonify({"success": True, "count": len(items), "data": items}), 200
 
     def _parse_iso_date(raw: str | None) -> date | None:
         if not raw or not raw.strip():
@@ -833,41 +931,7 @@ def create_dev_app(
                 pass
         return datetime.now(timezone.utc).date()
 
-    @app.get("/v1/reconciliation/discrepancies")
-    def list_reconciliation_discrepancies():
-        key_record, auth_err = require_v1_auth(
-            key_lookup=resolved_lookup,
-            allowed_roles=READ_V1_ROLES,
-            replay_cache=resolved_replay_cache,
-            require_nonce=resolved_require_nonce,
-        )
-        if auth_err is not None or key_record is None:
-            return auth_err
-
-        if active_recon_store is not None:
-            items = [
-                _normalize_record_dates(d)
-                for d in active_recon_store.list_discrepancies(key_record.tenant_id)
-            ]
-        else:
-            items = [
-                d
-                for d in reconciliation_discrepancies
-                if d.get("tenant_id") == key_record.tenant_id
-            ]
-        return jsonify({"success": True, "count": len(items), "data": items}), 200
-
-    @app.get("/v1/reports")
-    def list_reports():
-        key_record, auth_err = require_v1_auth(
-            key_lookup=resolved_lookup,
-            allowed_roles=READ_V1_ROLES,
-            replay_cache=resolved_replay_cache,
-            require_nonce=resolved_require_nonce,
-        )
-        if auth_err is not None or key_record is None:
-            return auth_err
-
+    def _handle_list_reports(*, tenant_id: str):
         category = (request.args.get("category") or "PAYMENTS_RECEIVED").strip().upper()
         fmt = (request.args.get("format") or "json").strip().lower()
         period = (request.args.get("period") or "month").strip().lower()
@@ -912,44 +976,44 @@ def create_dev_app(
             if active_recon_store is not None:
                 source_rows = [
                     _normalize_record_dates(r)
-                    for r in active_recon_store.list_discrepancies(key_record.tenant_id)
+                    for r in active_recon_store.list_discrepancies(tenant_id)
                 ]
             else:
                 source_rows = [
                     r
                     for r in reconciliation_discrepancies
-                    if r.get("tenant_id") == key_record.tenant_id
+                    if r.get("tenant_id") == tenant_id
                 ]
         elif category in ("NOTIFICATIONS", "WEBHOOK_DELIVERIES"):
             if active_webhook_store is not None:
                 source_rows = [
                     _normalize_delivery(r)
-                    for r in active_webhook_store.list_deliveries(key_record.tenant_id)
+                    for r in active_webhook_store.list_deliveries(tenant_id)
                 ]
             else:
                 source_rows = [
                     _normalize_delivery(r)
                     for r in webhook_deliveries
-                    if r.get("tenant_id") == key_record.tenant_id
+                    if r.get("tenant_id") == tenant_id
                 ]
         elif category == "PAYMENTS_VERIFIED":
             source_rows = [
                 _normalize_record_dates(r)
                 for r in active_store.list_payment_requests(
-                    key_record.tenant_id, status="VERIFIED"
+                    tenant_id, status="VERIFIED"
                 )
             ]
         elif category == "PENDING_REQUESTS":
             source_rows = [
                 _normalize_record_dates(r)
                 for r in active_store.list_payment_requests(
-                    key_record.tenant_id, status="PENDING"
+                    tenant_id, status="PENDING"
                 )
             ]
         else:
             source_rows = [
                 _normalize_record_dates(r)
-                for r in active_store.list_payment_requests(key_record.tenant_id)
+                for r in active_store.list_payment_requests(tenant_id)
             ]
 
         filtered: list[dict] = []
@@ -962,7 +1026,7 @@ def create_dev_app(
             active_report_store.save_report_metadata(
                 {
                     "id": f"rep_{uuid.uuid4().hex[:16]}",
-                    "tenant_id": key_record.tenant_id,
+                    "tenant_id": tenant_id,
                     "category": category,
                     "period_start": d_from.isoformat(),
                     "period_end": d_to.isoformat(),
@@ -1017,6 +1081,290 @@ def create_dev_app(
             ),
             200,
         )
+
+    # --- Endpoints API-to-API /v1/* (HMAC v2 estricto, actor_type=API_KEY) ---
+    @app.get("/v1/payment-requests")
+    def list_payment_requests():
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=READ_V1_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
+        return _handle_list_payment_requests(tenant_id=key_record.tenant_id)
+
+    @app.post("/v1/payment-requests/<end_to_end_id>/verify")
+    def verify_payment_request(end_to_end_id: str):
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=CREATE_PAYMENT_REQUEST_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
+        return _handle_verify_payment_request(
+            end_to_end_id,
+            tenant_id=key_record.tenant_id,
+            actor_type="API_KEY",
+            actor_id=key_record.key_id,
+        )
+
+    @app.post("/v1/webhook-endpoints")
+    def create_webhook_endpoint():
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=WRITE_WEBHOOK_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
+        return _handle_create_webhook_endpoint(tenant_id=key_record.tenant_id)
+
+    @app.get("/v1/webhook-endpoints")
+    def list_webhook_endpoints():
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=READ_V1_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
+        return _handle_list_webhook_endpoints(tenant_id=key_record.tenant_id)
+
+    @app.get("/v1/webhook-deliveries")
+    def list_webhook_deliveries():
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=READ_V1_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
+        return _handle_list_webhook_deliveries(tenant_id=key_record.tenant_id)
+
+    @app.get("/v1/reconciliation/runs")
+    def list_reconciliation_runs():
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=READ_V1_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
+        return _handle_list_reconciliation_runs(tenant_id=key_record.tenant_id)
+
+    @app.get("/v1/reconciliation/discrepancies")
+    def list_reconciliation_discrepancies():
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=READ_V1_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
+        return _handle_list_reconciliation_discrepancies(tenant_id=key_record.tenant_id)
+
+    @app.get("/v1/reports")
+    def list_reports():
+        key_record, auth_err = require_v1_auth(
+            key_lookup=resolved_lookup,
+            allowed_roles=READ_V1_ROLES,
+            replay_cache=resolved_replay_cache,
+            require_nonce=resolved_require_nonce,
+        )
+        if auth_err is not None or key_record is None:
+            return auth_err
+        return _handle_list_reports(tenant_id=key_record.tenant_id)
+
+    # --- Endpoints de sesión humana /panel/api/* (cookie HttpOnly + CSRF, actor_type=USER) ---
+    @app.post("/panel/api/auth/login")
+    def panel_auth_login():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return error_response("UNAUTHORIZED", PUBLIC_LOGIN_ERROR, status_code=401)
+        email = payload.get("email")
+        password = payload.get("password")
+        if not isinstance(email, str) or not isinstance(password, str):
+            return error_response("UNAUTHORIZED", PUBLIC_LOGIN_ERROR, status_code=401)
+        user = active_panel_auth_store.authenticate_user(email, password)
+        if user is None:
+            return error_response("UNAUTHORIZED", PUBLIC_LOGIN_ERROR, status_code=401)
+        raw_token, csrf_token, expires_at = active_panel_auth_store.create_session(
+            user_id=user["id"],
+            tenant_id=user["tenant_id"],
+        )
+        resp = jsonify(
+            {
+                "success": True,
+                "user": {
+                    "id": user["id"],
+                    "email": user["email"],
+                    "tenant_id": user["tenant_id"],
+                    "role": user["role"],
+                },
+                "csrf_token": csrf_token,
+                "expires_at": _to_iso_utc(expires_at),
+            }
+        )
+        attach_session_cookie(resp, raw_token, env=resolved_env)
+        return resp, 200
+
+    @app.post("/panel/api/auth/logout")
+    def panel_auth_logout():
+        session, auth_err = require_panel_session(
+            auth_store=active_panel_auth_store,
+            allowed_roles=READ_V1_ROLES,
+            require_csrf=True,
+        )
+        if auth_err is not None or session is None:
+            return auth_err
+        raw_token = request.cookies.get(SESSION_COOKIE_NAME, "")
+        active_panel_auth_store.revoke_session(raw_token, actor_id=session.user_id)
+        resp = jsonify({"success": True})
+        clear_session_cookie(resp, env=resolved_env)
+        return resp, 200
+
+    @app.get("/panel/api/auth/me")
+    def panel_auth_me():
+        session, auth_err = require_panel_session(
+            auth_store=active_panel_auth_store,
+            allowed_roles=READ_V1_ROLES,
+            require_csrf=False,
+        )
+        if auth_err is not None or session is None:
+            return auth_err
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "user": {
+                        "id": session.user_id,
+                        "email": session.email,
+                        "tenant_id": session.tenant_id,
+                        "role": session.role,
+                    },
+                    "csrf_token": session.csrf_token,
+                    "expires_at": _to_iso_utc(session.expires_at),
+                }
+            ),
+            200,
+        )
+
+    @app.get("/panel/api/payment-requests")
+    def panel_list_payment_requests():
+        session, auth_err = require_panel_session(
+            auth_store=active_panel_auth_store,
+            allowed_roles=READ_V1_ROLES,
+            require_csrf=False,
+        )
+        if auth_err is not None or session is None:
+            return auth_err
+        return _handle_list_payment_requests(tenant_id=session.tenant_id)
+
+    @app.post("/panel/api/payment-requests")
+    def panel_create_payment_request():
+        session, auth_err = require_panel_session(
+            auth_store=active_panel_auth_store,
+            allowed_roles=CREATE_PAYMENT_REQUEST_ROLES,
+            require_csrf=True,
+        )
+        if auth_err is not None or session is None:
+            return auth_err
+        return _handle_create_payment_request(
+            tenant_id=session.tenant_id,
+            actor_type="USER",
+            actor_id=session.user_id,
+        )
+
+    @app.post("/panel/api/payment-requests/<end_to_end_id>/verify")
+    def panel_verify_payment_request(end_to_end_id: str):
+        session, auth_err = require_panel_session(
+            auth_store=active_panel_auth_store,
+            allowed_roles=CREATE_PAYMENT_REQUEST_ROLES,
+            require_csrf=True,
+        )
+        if auth_err is not None or session is None:
+            return auth_err
+        return _handle_verify_payment_request(
+            end_to_end_id,
+            tenant_id=session.tenant_id,
+            actor_type="USER",
+            actor_id=session.user_id,
+        )
+
+    @app.get("/panel/api/webhook-endpoints")
+    def panel_list_webhook_endpoints():
+        session, auth_err = require_panel_session(
+            auth_store=active_panel_auth_store,
+            allowed_roles=READ_V1_ROLES,
+            require_csrf=False,
+        )
+        if auth_err is not None or session is None:
+            return auth_err
+        return _handle_list_webhook_endpoints(tenant_id=session.tenant_id)
+
+    @app.post("/panel/api/webhook-endpoints")
+    def panel_create_webhook_endpoint():
+        session, auth_err = require_panel_session(
+            auth_store=active_panel_auth_store,
+            allowed_roles=WRITE_WEBHOOK_ROLES,
+            require_csrf=True,
+        )
+        if auth_err is not None or session is None:
+            return auth_err
+        return _handle_create_webhook_endpoint(tenant_id=session.tenant_id)
+
+    @app.get("/panel/api/webhook-deliveries")
+    def panel_list_webhook_deliveries():
+        session, auth_err = require_panel_session(
+            auth_store=active_panel_auth_store,
+            allowed_roles=READ_V1_ROLES,
+            require_csrf=False,
+        )
+        if auth_err is not None or session is None:
+            return auth_err
+        return _handle_list_webhook_deliveries(tenant_id=session.tenant_id)
+
+    @app.get("/panel/api/reconciliation/runs")
+    def panel_list_reconciliation_runs():
+        session, auth_err = require_panel_session(
+            auth_store=active_panel_auth_store,
+            allowed_roles=READ_V1_ROLES,
+            require_csrf=False,
+        )
+        if auth_err is not None or session is None:
+            return auth_err
+        return _handle_list_reconciliation_runs(tenant_id=session.tenant_id)
+
+    @app.get("/panel/api/reconciliation/discrepancies")
+    def panel_list_reconciliation_discrepancies():
+        session, auth_err = require_panel_session(
+            auth_store=active_panel_auth_store,
+            allowed_roles=READ_V1_ROLES,
+            require_csrf=False,
+        )
+        if auth_err is not None or session is None:
+            return auth_err
+        return _handle_list_reconciliation_discrepancies(tenant_id=session.tenant_id)
+
+    @app.get("/panel/api/reports")
+    def panel_list_reports():
+        session, auth_err = require_panel_session(
+            auth_store=active_panel_auth_store,
+            allowed_roles=READ_V1_ROLES,
+            require_csrf=False,
+        )
+        if auth_err is not None or session is None:
+            return auth_err
+        return _handle_list_reports(tenant_id=session.tenant_id)
 
     return app
 

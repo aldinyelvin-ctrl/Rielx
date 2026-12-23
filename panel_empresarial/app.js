@@ -2,8 +2,15 @@
   const envSelector = document.getElementById("env-selector");
   const envBanner = document.getElementById("env-banner");
   const apiBaseInput = document.getElementById("api-base");
-  const apiKeyInput = document.getElementById("api-key");
-  const hmacSecretInput = document.getElementById("hmac-secret");
+  const panelLoginForm = document.getElementById("panel-login-form");
+  const loginEmailInput = document.getElementById("login-email");
+  const loginPasswordInput = document.getElementById("login-password");
+  const sessionStatus = document.getElementById("session-status");
+  const sessionUserInfo = document.getElementById("session-user-info");
+  const sessionEmail = document.getElementById("session-email");
+  const sessionTenant = document.getElementById("session-tenant");
+  const sessionRole = document.getElementById("session-role");
+  const logoutBtn = document.getElementById("logout-btn");
 
   const prForm = document.getElementById("pr-form");
   const prNetwork = document.getElementById("pr-network");
@@ -65,6 +72,7 @@
     apiBaseInput.value = window.location.origin;
   }
 
+  let csrfToken = "";
   let lastResponseId = "";
   let lastResponseJson = "";
 
@@ -72,42 +80,88 @@
     return apiBaseInput.value.trim().replace(/\/+$/, "");
   }
 
-  function toHex(buffer) {
-    return Array.from(new Uint8Array(buffer))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-  }
-
-  async function computeHmacHeaders(method, path, rawBody) {
-    const keyId = apiKeyInput.value.trim();
-    const secret = hmacSecretInput.value;
-    const timestamp = String(Math.floor(Date.now() / 1000));
-    const headers = {
-      "Content-Type": "application/json",
-    };
-
-    if (!keyId || !secret) {
-      return headers;
+  function applySessionUi(user, nextCsrfToken) {
+    if (user) {
+      csrfToken = nextCsrfToken || "";
+      sessionEmail.textContent = user.email || "";
+      sessionTenant.textContent = user.tenant_id || "";
+      sessionRole.textContent = user.role || "";
+      sessionUserInfo.hidden = false;
+      panelLoginForm.hidden = true;
+      sessionStatus.textContent = "Sesión activa (cookie HttpOnly + CSRF en memoria).";
+    } else {
+      csrfToken = "";
+      sessionUserInfo.hidden = true;
+      panelLoginForm.hidden = false;
+      sessionStatus.textContent = "Sesión no iniciada.";
     }
-
-    const enc = new TextEncoder();
-    const bodyHashBuffer = await crypto.subtle.digest("SHA-256", enc.encode(rawBody));
-    const bodyHash = toHex(bodyHashBuffer);
-    const canonical = `${timestamp}\n${method.toUpperCase()}\n${path}\n${bodyHash}`;
-
-    const cryptoKey = await crypto.subtle.importKey(
-      "raw",
-      enc.encode(secret),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["sign"]
-    );
-    const sigBuffer = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(canonical));
-    headers["X-Rielx-Key"] = keyId;
-    headers["X-Rielx-Timestamp"] = timestamp;
-    headers["X-Rielx-Signature"] = toHex(sigBuffer);
-    return headers;
   }
+
+  function panelFetch(path, options = {}) {
+    const method = (options.method || "GET").toUpperCase();
+    const headers = Object.assign({}, options.headers || {});
+    if (method !== "GET" && method !== "HEAD" && csrfToken) {
+      headers["X-CSRF-Token"] = csrfToken;
+    }
+    return fetch(`${getBaseUrl()}${path}`, {
+      ...options,
+      method,
+      headers,
+      credentials: "same-origin",
+    });
+  }
+
+  async function hydrateSession() {
+    try {
+      const response = await panelFetch("/panel/api/auth/me");
+      if (!response.ok) {
+        applySessionUi(null, "");
+        return;
+      }
+      const body = await response.json();
+      if (body && body.success && body.user) {
+        applySessionUi(body.user, body.csrf_token || "");
+      } else {
+        applySessionUi(null, "");
+      }
+    } catch {
+      applySessionUi(null, "");
+    }
+  }
+
+  panelLoginForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    sessionStatus.textContent = "Iniciando sesión...";
+    try {
+      const response = await panelFetch("/panel/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: loginEmailInput.value.trim(),
+          password: loginPasswordInput.value,
+        }),
+      });
+      const body = await response.json();
+      if (!response.ok || !body.success) {
+        sessionStatus.textContent = (body && body.error && body.error.message) || "Credenciales inválidas";
+        return;
+      }
+      loginPasswordInput.value = "";
+      applySessionUi(body.user, body.csrf_token || "");
+    } catch (err) {
+      sessionStatus.textContent = `No disponible (${err.message || err})`;
+    }
+  });
+
+  logoutBtn.addEventListener("click", async () => {
+    try {
+      await panelFetch("/panel/api/auth/logout", { method: "POST" });
+    } finally {
+      applySessionUi(null, "");
+    }
+  });
+
+  hydrateSession();
 
   function futureIsoOneHour() {
     return new Date(Date.now() + 3600 * 1000).toISOString();
@@ -207,8 +261,7 @@
 
   prForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const path = "/v1/payment-requests";
-    const url = `${getBaseUrl()}${path}`;
+    const path = "/panel/api/payment-requests";
     const network = document.getElementById("pr-network").value;
     const asset = document.getElementById("pr-asset").value;
     // Importe preservado estrictamente como string decimal exacto (nunca parseFloat).
@@ -229,12 +282,12 @@
     prResponseJson.textContent = "Enviando solicitud...";
 
     try {
-      const headers = await computeHmacHeaders("POST", path, rawBody);
+      const headers = { "Content-Type": "application/json" };
       if (idemKey) {
         headers["Idempotency-Key"] = idemKey;
       }
 
-      const response = await fetch(url, {
+      const response = await panelFetch(path, {
         method: "POST",
         headers,
         body: rawBody,
@@ -290,7 +343,7 @@
   async function fetchReadOnlySection(path, targetEl, emptyLabel) {
     targetEl.textContent = "Consultando...";
     try {
-      const response = await fetch(`${getBaseUrl()}${path}`);
+      const response = await panelFetch(path);
       const body = await response.json();
       if (!response.ok) {
         const code = (body && body.error && body.error.code) || `HTTP ${response.status}`;
@@ -315,14 +368,13 @@
     if (!url) {
       return;
     }
-    const path = "/v1/webhook-endpoints";
+    const path = "/panel/api/webhook-endpoints";
     const rawBody = JSON.stringify({ url, events: [eventType] });
     webhooksStatus.textContent = "Registrando endpoint...";
     try {
-      const headers = await computeHmacHeaders("POST", path, rawBody);
-      const response = await fetch(`${getBaseUrl()}${path}`, {
+      const response = await panelFetch(path, {
         method: "POST",
-        headers,
+        headers: { "Content-Type": "application/json" },
         body: rawBody,
       });
       const body = await response.json();
@@ -342,7 +394,7 @@
 
   refreshWebhooksBtn.addEventListener("click", () => {
     fetchReadOnlySection(
-      "/v1/webhook-endpoints",
+      "/panel/api/webhook-endpoints",
       webhooksStatus,
       "Estado vacío: sin endpoints de webhook registrados en esta sesión local."
     );
@@ -352,12 +404,7 @@
     webhooksStatus.textContent = "Consultando entregas...";
     deliveriesList.innerHTML = "";
     try {
-      const headers = {};
-      const keyId = apiKeyInput.value.trim();
-      if (keyId) {
-        headers["X-Rielx-Key"] = keyId;
-      }
-      const response = await fetch(`${getBaseUrl()}/v1/webhook-deliveries`, { headers });
+      const response = await panelFetch("/panel/api/webhook-deliveries");
       const body = await response.json();
       if (!response.ok) {
         const code = (body && body.error && body.error.code) || `HTTP ${response.status}`;
@@ -390,12 +437,11 @@
   });
 
   refreshReconBtn.addEventListener("click", async () => {
-    const path = "/v1/reconciliation/discrepancies";
+    const path = "/panel/api/reconciliation/discrepancies";
     reconStatus.textContent = "Consultando discrepancias...";
     reconList.innerHTML = "";
     try {
-      const headers = await computeHmacHeaders("GET", path, "");
-      const response = await fetch(`${getBaseUrl()}${path}`, { headers });
+      const response = await panelFetch(path);
       const body = await response.json();
       if (!response.ok) {
         const code = (body && body.error && body.error.code) || `HTTP ${response.status}`;
@@ -611,7 +657,7 @@
     const { params, category, fmt, period } = buildReportsQuery();
     reportsStatus.textContent = "Descargando reporte...";
     try {
-      const response = await fetch(`${getBaseUrl()}/v1/reports?${params.toString()}`);
+      const response = await panelFetch(`/panel/api/reports?${params.toString()}`);
       if (!response.ok) {
         const errBody = await response.json();
         const code = (errBody && errBody.error && errBody.error.code) || `HTTP ${response.status}`;
@@ -735,17 +781,16 @@
       return;
     }
 
-    const path = `/v1/payment-requests/${encodeURIComponent(e2e)}/verify`;
+    const path = `/panel/api/payment-requests/${encodeURIComponent(e2e)}/verify`;
     const rawBody = JSON.stringify({ tx_hash: txHash });
     setVerifyStep(2);
     verifyStatusArea.hidden = false;
     verifyResponseJson.textContent = "Verificando transacción...";
 
     try {
-      const headers = await computeHmacHeaders("POST", path, rawBody);
-      const response = await fetch(`${getBaseUrl()}${path}`, {
+      const response = await panelFetch(path, {
         method: "POST",
-        headers,
+        headers: { "Content-Type": "application/json" },
         body: rawBody,
       });
       const jsonBody = await response.json();
@@ -773,15 +818,9 @@
   });
 
   async function refreshPaymentHistory() {
-    historyStatus.textContent = "Consultando GET /v1/payment-requests...";
-    const headers = {};
-    const keyId = apiKeyInput.value.trim();
-    if (keyId) {
-      headers["X-Rielx-Key"] = keyId;
-    }
-
+    historyStatus.textContent = "Consultando historial...";
     try {
-      const response = await fetch(`${getBaseUrl()}/v1/payment-requests`, { headers });
+      const response = await panelFetch("/panel/api/payment-requests");
       const body = await response.json();
       if (!response.ok) {
         const code = (body && body.error && body.error.code) || `HTTP ${response.status}`;
@@ -806,7 +845,7 @@
     repOutput.textContent = `Previsualización: ${category} [${fmt.toUpperCase()} / ${period}]`;
     reportsStatus.textContent = "Consultando reporte...";
     try {
-      const response = await fetch(`${getBaseUrl()}/v1/reports?${params.toString()}`);
+      const response = await panelFetch(`/panel/api/reports?${params.toString()}`);
       const text = await response.text();
       repPreviewJson.hidden = false;
       if (!response.ok) {

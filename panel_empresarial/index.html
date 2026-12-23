@@ -343,20 +343,31 @@
       </section>
     </section>
 
-    <!-- VISTA: CONEXIÓN API -->
+    <!-- VISTA: CONEXIÓN / SESIÓN -->
     <section class="view" id="view-conexion-api" data-view="conexion-api" hidden>
       <section class="card" id="conexion-api">
-        <h2>Conexión API Local <span class="badge badge-planned">En memoria</span></h2>
+        <h2>Sesión de Usuario <span class="badge badge-active">HttpOnly + CSRF</span></h2>
         <div class="single-col-form">
-          <label for="api-base">URL Base API V1</label>
+          <label for="api-base">URL Base del Panel</label>
           <input id="api-base" class="mono" type="text" value="http://127.0.0.1:8080" />
 
-          <label for="api-key">X-Rielx-Key (solo en memoria)</label>
-          <input id="api-key" class="mono" type="text" placeholder="Ej. dev_local_key" autocomplete="off" />
+          <div id="session-status" class="row muted">Sesión no iniciada.</div>
+          <div id="session-user-info" class="row" hidden>
+            <div>Usuario: <strong id="session-email" class="mono"></strong></div>
+            <div>Tenant: <span id="session-tenant" class="mono"></span> · Rol: <span id="session-role" class="badge badge-active"></span></div>
+            <button id="logout-btn" class="btn-secondary" type="button" style="margin-top:8px;">Cerrar sesión</button>
+          </div>
 
-          <label for="hmac-secret">Secreto HMAC (solo en memoria)</label>
-          <input id="hmac-secret" class="mono" type="password" placeholder="Ingresa tu secreto de prueba" autocomplete="off" />
-          <p class="muted">La firma HMAC-SHA256 se calcula en el navegador con Web Crypto API. Ningún secreto se guarda en disco.</p>
+          <form id="panel-login-form" class="single-col-form">
+            <label for="login-email">Correo electrónico</label>
+            <input id="login-email" type="email" placeholder="usuario@empresa.local" autocomplete="username" required />
+
+            <label for="login-password">Contraseña</label>
+            <input id="login-password" type="password" placeholder="Contraseña" autocomplete="current-password" required />
+
+            <button type="submit">Iniciar sesión</button>
+          </form>
+          <p class="muted">La autenticación del navegador usa cookie de sesión <span class="mono">HttpOnly</span> y protección <span class="mono">X-CSRF-Token</span>. El navegador nunca maneja secretos HMAC de API-to-API.</p>
         </div>
       </section>
     </section>
