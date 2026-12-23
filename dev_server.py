@@ -18,10 +18,11 @@ import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
+from db_pool import create_connection_pool
 from enterprise_auth import (
     CREATE_PAYMENT_REQUEST_ROLES,
     READ_V1_ROLES,
@@ -36,6 +37,14 @@ from enterprise_v1_api import (
     InMemoryEnterpriseStore,
     create_enterprise_v1_app,
 )
+from enterprise_v1_store import EnterpriseStoreProtocol, PostgresEnterpriseStore
+from phase6_postgres_stores import (
+    PostgresReconciliationStore,
+    PostgresReportStore,
+    PostgresWebhookStore,
+)
+from storage_contract import StorageConflictError
+from tenant_auth_store import PostgresAuditStore, PostgresTenantAuthStore
 
 logger = logging.getLogger(__name__)
 from blockchain_adapter_contract import BlockchainAdapterProtocol
@@ -91,6 +100,82 @@ def _apply_local_cors(app: Flask, allowed_origins: frozenset[str]) -> None:
         return response
 
 
+def _to_iso_utc(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(value, tz=timezone.utc).isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
+def _normalize_record_dates(row: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in row.items():
+        if isinstance(v, datetime):
+            out[k] = _to_iso_utc(v)
+        elif isinstance(v, date):
+            out[k] = v.isoformat()
+        else:
+            out[k] = v
+    return out
+
+
+def _sanitize_error_label(raw_error: Any) -> str | None:
+    if raw_error is None:
+        return None
+    text = str(raw_error).strip()
+    if not text:
+        return None
+    if text == "DELIVERY_ERROR" or (text.startswith("HTTP ") and text[5:].isdigit()):
+        return text
+    return "DELIVERY_ERROR"
+
+
+def _normalize_delivery(row: dict[str, Any]) -> dict[str, Any]:
+    clean = _normalize_record_dates({k: v for k, v in row.items() if k != "signature"})
+    if "last_error" in clean:
+        last_err = clean.pop("last_error")
+        if "error" not in clean:
+            clean["error"] = _sanitize_error_label(last_err)
+    elif "error" in clean:
+        clean["error"] = _sanitize_error_label(clean["error"])
+    if "created_at" in clean and clean["created_at"] is not None:
+        clean["created_at"] = _to_iso_utc(clean["created_at"])
+        clean.setdefault("timestamp", clean["created_at"])
+    elif "timestamp" in clean and clean["timestamp"] is not None:
+        clean["timestamp"] = _to_iso_utc(clean["timestamp"])
+    return clean
+
+
+def _make_auth_lookup(
+    auth_store: Any,
+    secret_decryptor: Callable[[str], str] | None,
+) -> Callable[[str], ApiKeyRecord | None]:
+    if secret_decryptor is None:
+        raise ValueError("secret_decryptor requerido cuando se inyecta auth_store sin key_lookup")
+
+    def _lookup(key_id: str) -> ApiKeyRecord | None:
+        row = auth_store.get_active_api_key(key_id)
+        if row is None:
+            return None
+        plaintext_secret = secret_decryptor(row["secret_ciphertext"])
+        return ApiKeyRecord(
+            key_id=row["key_id"],
+            secret=plaintext_secret,
+            role=row["role"],
+            tenant_id=row["tenant_id"],
+        )
+
+    return _lookup
+
+
 def create_dev_app(
     *,
     env: str | None = None,
@@ -100,6 +185,14 @@ def create_dev_app(
     webhook_sender: Callable[[str, dict[str, str], bytes], int] | None = None,
     replay_cache: ReplayCacheProtocol | None = None,
     require_nonce: bool | None = None,
+    pool: Any | None = None,
+    store: EnterpriseStoreProtocol | None = None,
+    webhook_store: Any | None = None,
+    recon_store: Any | None = None,
+    report_store: Any | None = None,
+    audit_store: Any | None = None,
+    auth_store: Any | None = None,
+    secret_decryptor: Callable[[str], str] | None = None,
 ) -> Flask:
     """Crea la app local de integración Panel <-> Enterprise V1."""
     resolved_env = (
@@ -119,7 +212,49 @@ def create_dev_app(
         else require_nonce
     )
 
-    store = InMemoryEnterpriseStore()
+    if pool is not None:
+        active_store: EnterpriseStoreProtocol = (
+            store if store is not None else PostgresEnterpriseStore(pool=pool, env=resolved_env)
+        )
+        active_webhook_store = (
+            webhook_store
+            if webhook_store is not None
+            else PostgresWebhookStore(pool=pool, env=resolved_env)
+        )
+        active_recon_store = (
+            recon_store
+            if recon_store is not None
+            else PostgresReconciliationStore(pool=pool, env=resolved_env)
+        )
+        active_report_store = (
+            report_store
+            if report_store is not None
+            else PostgresReportStore(pool=pool, env=resolved_env)
+        )
+        active_audit_store = (
+            audit_store
+            if audit_store is not None
+            else PostgresAuditStore(pool=pool, env=resolved_env)
+        )
+        active_auth_store = (
+            auth_store
+            if auth_store is not None
+            else (
+                PostgresTenantAuthStore(pool=pool, env=resolved_env)
+                if key_lookup is None and secret_decryptor is not None
+                else None
+            )
+        )
+    else:
+        active_store = store if store is not None else InMemoryEnterpriseStore()
+        active_webhook_store = webhook_store
+        active_recon_store = recon_store
+        active_report_store = report_store
+        active_audit_store = audit_store
+        active_auth_store = auth_store
+
+    _ = active_audit_store
+
     webhook_endpoints: dict[str, dict] = {}
     webhook_secrets: dict[str, WebhookEndpoint] = {}
     webhook_deliveries: list[dict] = []
@@ -222,7 +357,11 @@ def create_dev_app(
         }
     )
 
-    if key_lookup is None:
+    if key_lookup is not None:
+        resolved_lookup = key_lookup
+    elif active_auth_store is not None:
+        resolved_lookup = _make_auth_lookup(active_auth_store, secret_decryptor)
+    else:
         # Clave efímera generada en memoria solo para la sesión local.
         ephemeral_key_id = os.environ.get("RIELX_LOCAL_API_KEY") or "dev_local_key"
         ephemeral_secret = (
@@ -237,12 +376,10 @@ def create_dev_app(
             )
         }
         resolved_lookup = local_keys.get
-    else:
-        resolved_lookup = key_lookup
 
     app = create_enterprise_v1_app(
         key_lookup=resolved_lookup,
-        store=store,
+        store=active_store,
         replay_cache=resolved_replay_cache,
         require_nonce=resolved_require_nonce,
     )
@@ -284,9 +421,8 @@ def create_dev_app(
         if auth_err is not None or key_record is None:
             return auth_err
         items = [
-            rec
-            for rec in store.payment_requests.values()
-            if rec.get("tenant_id") == key_record.tenant_id
+            _normalize_record_dates(rec)
+            for rec in active_store.list_payment_requests(key_record.tenant_id)
         ]
         return jsonify({"success": True, "data": items}), 200
 
@@ -301,18 +437,14 @@ def create_dev_app(
         if auth_err is not None or key_record is None:
             return auth_err
 
-        target = None
-        for rec in store.payment_requests.values():
-            if rec.get("end_to_end_id") == end_to_end_id or rec.get("id") == end_to_end_id:
-                if rec.get("tenant_id") == key_record.tenant_id:
-                    target = rec
-                    break
+        target = active_store.get_payment_request(key_record.tenant_id, end_to_end_id)
         if target is None:
             return error_response(
                 "NOT_FOUND",
                 f"Solicitud no encontrada: {end_to_end_id}",
                 status_code=404,
             )
+        target = dict(target)
 
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
@@ -386,9 +518,7 @@ def create_dev_app(
                 if result.provider_results and result.provider_results[0].delivered_amount is not None
                 else str(target["amount"])
             )
-            target["status"] = "VERIFIED"
-            target["verified_tx_hash"] = tx_hash
-            target["verification"] = {
+            verification_evidence = {
                 "network": result.network,
                 "asset_id": result.asset_id,
                 "tx_hash": result.tx_hash,
@@ -405,8 +535,63 @@ def create_dev_app(
                     for p in result.provider_results
                 ],
             }
-            _dispatch_payment_verified(target)
-            return jsonify({"success": True, "data": target}), 200
+            outbox_payload = {
+                "event": "payment.verified",
+                "end_to_end_id": target.get("end_to_end_id"),
+                "payment_request_id": target.get("id"),
+                "network": target.get("network"),
+                "asset_id": target.get("asset_id"),
+                "delivered_amount": str(delivered_amount),
+                "tx_hash": tx_hash,
+                "status": "VERIFIED",
+            }
+            if active_webhook_store is not None:
+                subscribed_ids = [
+                    ep["id"]
+                    for ep in active_webhook_store.list_endpoints(
+                        key_record.tenant_id, enabled_only=True
+                    )
+                    if "payment.verified" in (ep.get("events") or ["payment.verified"])
+                ]
+            else:
+                subscribed_ids = [
+                    ep_id
+                    for ep_id, ep_meta in webhook_endpoints.items()
+                    if ep_meta["tenant_id"] == key_record.tenant_id
+                    and ep_meta["enabled"]
+                    and "payment.verified" in ep_meta["events"]
+                ]
+
+            try:
+                ver_result = active_store.mark_payment_verified(
+                    tenant_id=key_record.tenant_id,
+                    end_to_end_id=str(target["end_to_end_id"]),
+                    tx_hash=tx_hash,
+                    delivered_amount=str(delivered_amount),
+                    evidence=verification_evidence,
+                    outbox_payload=outbox_payload,
+                    subscribed_endpoint_ids=subscribed_ids,
+                    actor_type="API_KEY",
+                    actor_id=key_record.key_id,
+                )
+            except StorageConflictError as exc:
+                return error_response(
+                    "VERIFICATION_CONFLICT",
+                    str(exc),
+                    status_code=409,
+                )
+
+            target["status"] = "VERIFIED"
+            target["verified_tx_hash"] = tx_hash
+            target["verification"] = verification_evidence
+
+            if (
+                active_webhook_store is None
+                and ver_result.get("outcome") == "VERIFIED"
+            ):
+                _dispatch_payment_verified(target)
+
+            return jsonify({"success": True, "data": _normalize_record_dates(target)}), 200
 
         reason = (result.discrepancy_reason or "VERIFICATION_FAILED").strip()
         if reason == "TX_NOT_FOUND":
@@ -422,21 +607,55 @@ def create_dev_app(
                 if result.provider_results and result.provider_results[0].delivered_amount is not None
                 else None
             )
-            reconciliation_discrepancies.append(
-                {
-                    "id": f"disc_{uuid.uuid4().hex[:12]}",
-                    "tenant_id": target.get("tenant_id"),
-                    "end_to_end_id": target.get("end_to_end_id"),
-                    "network": network,
-                    "asset_id": target.get("asset_id"),
-                    "type": reason,
-                    "status": "OPEN",
-                    "expected_amount": str(target.get("amount", "")),
-                    "received_amount": str(delivered_amt) if delivered_amt is not None else None,
-                    "tx_hash": tx_hash,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                }
-            )
+            disc_id = f"disc_{uuid.uuid4().hex[:12]}"
+            if active_recon_store is not None:
+                run_id = f"run_{uuid.uuid4().hex[:12]}"
+                active_recon_store.save_run(
+                    {
+                        "run_id": run_id,
+                        "tenant_id": key_record.tenant_id,
+                        "checked_payments": 1,
+                        "checked_requests": 1,
+                    }
+                )
+                active_recon_store.record_discrepancy(
+                    tenant_id=key_record.tenant_id,
+                    discrepancy_id=disc_id,
+                    run_id=run_id,
+                    disc_type=reason,
+                    description=f"Discrepancia detectada en verificación: {reason}",
+                    evidence={
+                        "end_to_end_id": target.get("end_to_end_id"),
+                        "network": network,
+                        "asset_id": target.get("asset_id"),
+                        "expected_amount": str(target.get("amount", "")),
+                        "received_amount": (
+                            str(delivered_amt) if delivered_amt is not None else None
+                        ),
+                        "tx_hash": tx_hash,
+                    },
+                    related_request_id=target.get("id"),
+                    actor_type="API_KEY",
+                    actor_id=key_record.key_id,
+                )
+            else:
+                reconciliation_discrepancies.append(
+                    {
+                        "id": disc_id,
+                        "tenant_id": target.get("tenant_id"),
+                        "end_to_end_id": target.get("end_to_end_id"),
+                        "network": network,
+                        "asset_id": target.get("asset_id"),
+                        "type": reason,
+                        "status": "OPEN",
+                        "expected_amount": str(target.get("amount", "")),
+                        "received_amount": (
+                            str(delivered_amt) if delivered_amt is not None else None
+                        ),
+                        "tx_hash": tx_hash,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
 
         return error_response(
             reason,
@@ -491,25 +710,40 @@ def create_dev_app(
             active_secret = active_secret.strip()
 
         ep_id = f"whe_{uuid.uuid4().hex[:16]}"
-        webhook_secrets[ep_id] = WebhookEndpoint(
-            id=ep_id,
-            tenant_id=key_record.tenant_id,
-            url=url.strip(),
-            active_secret=active_secret,
-            previous_secret=None,
-            enabled=True,
-        )
+        clean_events = [e.strip() for e in events]
+        if active_webhook_store is not None:
+            active_webhook_store.save_endpoint(
+                {
+                    "id": ep_id,
+                    "tenant_id": key_record.tenant_id,
+                    "url": url.strip(),
+                    "active_secret": active_secret,
+                    "previous_secret": None,
+                    "enabled": True,
+                    "events": clean_events,
+                }
+            )
+        else:
+            webhook_secrets[ep_id] = WebhookEndpoint(
+                id=ep_id,
+                tenant_id=key_record.tenant_id,
+                url=url.strip(),
+                active_secret=active_secret,
+                previous_secret=None,
+                enabled=True,
+            )
         public_meta = {
             "id": ep_id,
             "tenant_id": key_record.tenant_id,
             "url": url.strip(),
-            "events": [e.strip() for e in events],
+            "events": clean_events,
             "enabled": True,
             "has_active_secret": True,
             "has_previous_secret": False,
             "created_at": int(time.time()),
         }
-        webhook_endpoints[ep_id] = public_meta
+        if active_webhook_store is None:
+            webhook_endpoints[ep_id] = public_meta
         return jsonify({"success": True, "data": public_meta}), 201
 
     @app.get("/v1/webhook-endpoints")
@@ -522,11 +756,17 @@ def create_dev_app(
         )
         if auth_err is not None or key_record is None:
             return auth_err
-        items = [
-            ep
-            for ep in webhook_endpoints.values()
-            if ep.get("tenant_id") == key_record.tenant_id
-        ]
+        if active_webhook_store is not None:
+            items = [
+                _normalize_record_dates(ep)
+                for ep in active_webhook_store.list_endpoints(key_record.tenant_id)
+            ]
+        else:
+            items = [
+                ep
+                for ep in webhook_endpoints.values()
+                if ep.get("tenant_id") == key_record.tenant_id
+            ]
         return jsonify({"success": True, "data": items}), 200
 
     @app.get("/v1/webhook-deliveries")
@@ -539,11 +779,17 @@ def create_dev_app(
         )
         if auth_err is not None or key_record is None:
             return auth_err
-        items = [
-            {k: v for k, v in d.items() if k != "signature"}
-            for d in webhook_deliveries
-            if d.get("tenant_id") == key_record.tenant_id
-        ]
+        if active_webhook_store is not None:
+            items = [
+                _normalize_delivery(d)
+                for d in active_webhook_store.list_deliveries(key_record.tenant_id)
+            ]
+        else:
+            items = [
+                _normalize_delivery(d)
+                for d in webhook_deliveries
+                if d.get("tenant_id") == key_record.tenant_id
+            ]
         return jsonify({"success": True, "data": items}), 200
 
     @app.get("/v1/reconciliation/runs")
@@ -556,7 +802,14 @@ def create_dev_app(
         )
         if auth_err is not None or key_record is None:
             return auth_err
-        return jsonify({"success": True, "data": []}), 200
+        if active_recon_store is not None:
+            items = [
+                _normalize_record_dates(r)
+                for r in active_recon_store.list_runs(key_record.tenant_id)
+            ]
+        else:
+            items = []
+        return jsonify({"success": True, "data": items}), 200
 
     def _parse_iso_date(raw: str | None) -> date | None:
         if not raw or not raw.strip():
@@ -591,11 +844,17 @@ def create_dev_app(
         if auth_err is not None or key_record is None:
             return auth_err
 
-        items = [
-            d
-            for d in reconciliation_discrepancies
-            if d.get("tenant_id") == key_record.tenant_id
-        ]
+        if active_recon_store is not None:
+            items = [
+                _normalize_record_dates(d)
+                for d in active_recon_store.list_discrepancies(key_record.tenant_id)
+            ]
+        else:
+            items = [
+                d
+                for d in reconciliation_discrepancies
+                if d.get("tenant_id") == key_record.tenant_id
+            ]
         return jsonify({"success": True, "count": len(items), "data": items}), 200
 
     @app.get("/v1/reports")
@@ -650,36 +909,47 @@ def create_dev_app(
                 )
 
         if category in ("DISCREPANCIES", "RECONCILIATION_DISCREPANCIES"):
-            source_rows = [
-                r
-                for r in reconciliation_discrepancies
-                if r.get("tenant_id") == key_record.tenant_id
-            ]
+            if active_recon_store is not None:
+                source_rows = [
+                    _normalize_record_dates(r)
+                    for r in active_recon_store.list_discrepancies(key_record.tenant_id)
+                ]
+            else:
+                source_rows = [
+                    r
+                    for r in reconciliation_discrepancies
+                    if r.get("tenant_id") == key_record.tenant_id
+                ]
         elif category in ("NOTIFICATIONS", "WEBHOOK_DELIVERIES"):
-            source_rows = [
-                {k: v for k, v in r.items() if k != "signature"}
-                for r in webhook_deliveries
-                if r.get("tenant_id") == key_record.tenant_id
-            ]
+            if active_webhook_store is not None:
+                source_rows = [
+                    _normalize_delivery(r)
+                    for r in active_webhook_store.list_deliveries(key_record.tenant_id)
+                ]
+            else:
+                source_rows = [
+                    _normalize_delivery(r)
+                    for r in webhook_deliveries
+                    if r.get("tenant_id") == key_record.tenant_id
+                ]
         elif category == "PAYMENTS_VERIFIED":
             source_rows = [
-                r
-                for r in store.payment_requests.values()
-                if r.get("tenant_id") == key_record.tenant_id
-                and r.get("status") == "VERIFIED"
+                _normalize_record_dates(r)
+                for r in active_store.list_payment_requests(
+                    key_record.tenant_id, status="VERIFIED"
+                )
             ]
         elif category == "PENDING_REQUESTS":
             source_rows = [
-                r
-                for r in store.payment_requests.values()
-                if r.get("tenant_id") == key_record.tenant_id
-                and r.get("status") == "PENDING"
+                _normalize_record_dates(r)
+                for r in active_store.list_payment_requests(
+                    key_record.tenant_id, status="PENDING"
+                )
             ]
         else:
             source_rows = [
-                r
-                for r in store.payment_requests.values()
-                if r.get("tenant_id") == key_record.tenant_id
+                _normalize_record_dates(r)
+                for r in active_store.list_payment_requests(key_record.tenant_id)
             ]
 
         filtered: list[dict] = []
@@ -687,6 +957,19 @@ def create_dev_app(
             rd = _row_date_utc(row)
             if d_from <= rd <= d_to:
                 filtered.append(row)
+
+        if active_report_store is not None:
+            active_report_store.save_report_metadata(
+                {
+                    "id": f"rep_{uuid.uuid4().hex[:16]}",
+                    "tenant_id": key_record.tenant_id,
+                    "category": category,
+                    "period_start": d_from.isoformat(),
+                    "period_end": d_to.isoformat(),
+                    "format": fmt.upper(),
+                    "total_records": len(filtered),
+                }
+            )
 
         if fmt == "csv":
             buf = io.StringIO()
@@ -742,5 +1025,19 @@ if __name__ == "__main__":
     dev_env = os.environ.get("RIELX_ENV", "development").strip().lower()
     host = "127.0.0.1"
     port = int(os.environ.get("RIELX_DEV_PORT", "8080"))
+    dsn = os.environ.get("RIELX_DEV_DATABASE_URL", "").strip()
+    active_pool = None
+    if dsn:
+        active_pool = create_connection_pool(dsn)
+    elif dev_env in ("sandbox", "production"):
+        raise RuntimeError(
+            f"RIELX_DEV_DATABASE_URL es obligatorio para iniciar en entorno '{dev_env}'"
+        )
     print(f"Rielx dev_server ({dev_env}) escuchando en http://{host}:{port}")
-    create_dev_app(env=dev_env).run(host=host, port=port, debug=False)
+    try:
+        create_dev_app(env=dev_env, pool=active_pool).run(
+            host=host, port=port, debug=False
+        )
+    finally:
+        if active_pool is not None:
+            active_pool.close()

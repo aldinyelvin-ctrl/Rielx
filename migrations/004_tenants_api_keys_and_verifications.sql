@@ -69,14 +69,35 @@ ALTER TABLE payment_requests
 
 ALTER TABLE payment_requests VALIDATE CONSTRAINT payment_requests_status_check;
 
-ALTER TABLE payment_requests
-    ADD CONSTRAINT uq_payment_requests_tenant_id UNIQUE (tenant_id, id),
-    ADD CONSTRAINT uq_payment_requests_tenant_e2e UNIQUE (tenant_id, end_to_end_id);
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'uq_payment_requests_tenant_id'
+    ) THEN
+        ALTER TABLE payment_requests
+            ADD CONSTRAINT uq_payment_requests_tenant_id UNIQUE (tenant_id, id);
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'uq_payment_requests_tenant_e2e'
+    ) THEN
+        ALTER TABLE payment_requests
+            ADD CONSTRAINT uq_payment_requests_tenant_e2e UNIQUE (tenant_id, end_to_end_id);
+    END IF;
+END
+$$;
 
 -- Agregar FK compuesta/parent después de confirmar 0 filas huérfanas con el pre-chequeo 3.
-ALTER TABLE payment_requests
-    ADD CONSTRAINT fk_payment_requests_tenant
-    FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT NOT VALID;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'fk_payment_requests_tenant'
+    ) THEN
+        ALTER TABLE payment_requests
+            ADD CONSTRAINT fk_payment_requests_tenant
+            FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT NOT VALID;
+    END IF;
+END
+$$;
 
 -- VALIDATE CONSTRAINT se ejecuta tras confirmar el backfill manual con el entorno real:
 -- ALTER TABLE payment_requests VALIDATE CONSTRAINT fk_payment_requests_tenant;
@@ -115,8 +136,16 @@ CREATE INDEX IF NOT EXISTS idx_payment_verifications_request
 ALTER TABLE webhook_endpoints
     ADD COLUMN IF NOT EXISTS events JSONB NOT NULL DEFAULT '["payment.verified"]'::jsonb;
 
-ALTER TABLE webhook_endpoints
-    ADD CONSTRAINT uq_webhook_endpoints_tenant_id UNIQUE (tenant_id, id);
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'uq_webhook_endpoints_tenant_id'
+    ) THEN
+        ALTER TABLE webhook_endpoints
+            ADD CONSTRAINT uq_webhook_endpoints_tenant_id UNIQUE (tenant_id, id);
+    END IF;
+END
+$$;
 
 ALTER TABLE reconciliation_runs
     ADD COLUMN IF NOT EXISTS tenant_id TEXT;
@@ -134,14 +163,25 @@ ALTER TABLE report_metadata
 -- ALTER TABLE reconciliation_runs VALIDATE CONSTRAINT uq_reconciliation_runs_tenant_run;
 -- ALTER TABLE reconciliation_discrepancies VALIDATE CONSTRAINT fk_reconciliation_discrepancies_run_tenant;
 
-ALTER TABLE reconciliation_runs
-    ADD CONSTRAINT uq_reconciliation_runs_tenant_run UNIQUE (tenant_id, run_id);
-
-ALTER TABLE reconciliation_discrepancies
-    ADD CONSTRAINT fk_reconciliation_discrepancies_run_tenant
-    FOREIGN KEY (tenant_id, run_id)
-    REFERENCES reconciliation_runs (tenant_id, run_id)
-    ON DELETE RESTRICT NOT VALID;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'uq_reconciliation_runs_tenant_run'
+    ) THEN
+        ALTER TABLE reconciliation_runs
+            ADD CONSTRAINT uq_reconciliation_runs_tenant_run UNIQUE (tenant_id, run_id);
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'fk_reconciliation_discrepancies_run_tenant'
+    ) THEN
+        ALTER TABLE reconciliation_discrepancies
+            ADD CONSTRAINT fk_reconciliation_discrepancies_run_tenant
+            FOREIGN KEY (tenant_id, run_id)
+            REFERENCES reconciliation_runs (tenant_id, run_id)
+            ON DELETE RESTRICT NOT VALID;
+    END IF;
+END
+$$;
 
 CREATE INDEX IF NOT EXISTS idx_reconciliation_discrepancies_tenant_created
     ON reconciliation_discrepancies (tenant_id, created_at DESC);

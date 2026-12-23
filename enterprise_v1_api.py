@@ -20,6 +20,7 @@ from enterprise_auth import (
     require_v1_auth,
 )
 from enterprise_v1_store import EnterpriseStoreProtocol
+from storage_contract import StorageConflictError
 
 
 class InMemoryEnterpriseStore:
@@ -28,6 +29,7 @@ class InMemoryEnterpriseStore:
     def __init__(self) -> None:
         self.payment_requests: dict[str, dict[str, Any]] = {}
         self.idempotency: dict[tuple[str, str], tuple[str, int, dict[str, Any]]] = {}
+        self.verifications: dict[tuple[str, str], str] = {}
 
     def get_idempotency(
         self, tenant_id: str, idempotency_key: str
@@ -43,6 +45,9 @@ class InMemoryEnterpriseStore:
         payment_request: dict[str, Any],
         status_code: int,
         response_body: dict[str, Any],
+        actor_type: str = "API_KEY",
+        actor_id: str = "system",
+        req_id: str | None = None,
     ) -> None:
         self.payment_requests[payment_request["id"]] = payment_request
         self.idempotency[(tenant_id, idempotency_key)] = (
@@ -50,6 +55,91 @@ class InMemoryEnterpriseStore:
             status_code,
             response_body,
         )
+
+    def get_payment_request(
+        self, tenant_id: str, id_or_e2e: str
+    ) -> dict[str, Any] | None:
+        for rec in self.payment_requests.values():
+            if rec.get("tenant_id") == tenant_id and (
+                rec.get("end_to_end_id") == id_or_e2e or rec.get("id") == id_or_e2e
+            ):
+                return rec
+        return None
+
+    def list_payment_requests(
+        self,
+        tenant_id: str,
+        *,
+        status: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not tenant_id or not tenant_id.strip():
+            raise ValueError("tenant_id requerido")
+        items = [
+            rec
+            for rec in self.payment_requests.values()
+            if rec.get("tenant_id") == tenant_id.strip()
+        ]
+        if status:
+            items = [rec for rec in items if rec.get("status") == status]
+        if date_from or date_to:
+            filtered: list[dict[str, Any]] = []
+            for rec in items:
+                raw_ts = rec.get("created_at") or rec.get("timestamp")
+                if isinstance(raw_ts, str) and raw_ts.strip():
+                    day_str = raw_ts.strip()[:10]
+                else:
+                    day_str = datetime.now(timezone.utc).date().isoformat()
+                if date_from and day_str < date_from:
+                    continue
+                if date_to and day_str > date_to:
+                    continue
+                filtered.append(rec)
+            items = filtered
+        return items[: max(1, min(limit, 500))]
+
+    def mark_payment_verified(
+        self,
+        *,
+        tenant_id: str,
+        end_to_end_id: str,
+        tx_hash: str,
+        delivered_amount: str,
+        evidence: dict[str, Any],
+        outbox_payload: dict[str, Any],
+        subscribed_endpoint_ids: list[str] | tuple[str, ...] = (),
+        actor_type: str = "API_KEY",
+        actor_id: str = "system",
+        req_id: str | None = None,
+    ) -> dict[str, Any]:
+        target = self.get_payment_request(tenant_id, end_to_end_id)
+        if target is None:
+            return {"outcome": "NOT_FOUND"}
+        status = target.get("status")
+        if status in ("VERIFIED", "CONFIRMED"):
+            if target.get("verified_tx_hash") == tx_hash:
+                return {"outcome": "IDEMPOTENT_OK", "payment_request_id": target["id"]}
+            raise StorageConflictError("ALREADY_VERIFIED_WITH_OTHER_TX")
+        if status in ("EXPIRED", "CANCELLED"):
+            raise StorageConflictError("REQUEST_NOT_PAYABLE")
+        if status not in ("PENDING", "PENDING_VERIFICATION", "VERIFICATION_REVIEW"):
+            raise StorageConflictError("INVALID_STATE_TRANSITION")
+        net = str(target.get("network", "")).upper()
+        tx_key = (net, tx_hash)
+        if tx_key in self.verifications:
+            raise StorageConflictError("TX_HASH_ALREADY_USED")
+        self.verifications[tx_key] = target["id"]
+        target["status"] = "VERIFIED"
+        target["verified_tx_hash"] = tx_hash
+        target["verification"] = evidence
+        return {
+            "outcome": "VERIFIED",
+            "payment_request_id": target["id"],
+            "verification_id": f"ver_{uuid.uuid4().hex[:16]}",
+            "event_id": f"evt_{uuid.uuid4().hex[:16]}",
+        }
 
 
 def _canonical_request_hash(payload: dict[str, Any]) -> str:
@@ -205,6 +295,9 @@ def create_enterprise_v1_app(
             payment_request=record,
             status_code=201,
             response_body=response_body,
+            actor_type="API_KEY",
+            actor_id=key_record.key_id,
+            req_id=req_id,
         )
         return jsonify(response_body), 201
 

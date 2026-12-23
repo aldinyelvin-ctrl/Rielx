@@ -39,7 +39,42 @@ class EnterpriseStoreProtocol(Protocol):
         payment_request: dict[str, Any],
         status_code: int,
         response_body: dict[str, Any],
+        actor_type: str = "API_KEY",
+        actor_id: str = "system",
+        req_id: str | None = None,
     ) -> None:
+        ...
+
+    def get_payment_request(
+        self, tenant_id: str, id_or_e2e: str
+    ) -> dict[str, Any] | None:
+        ...
+
+    def list_payment_requests(
+        self,
+        tenant_id: str,
+        *,
+        status: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        ...
+
+    def mark_payment_verified(
+        self,
+        *,
+        tenant_id: str,
+        end_to_end_id: str,
+        tx_hash: str,
+        delivered_amount: str,
+        evidence: dict[str, Any],
+        outbox_payload: dict[str, Any],
+        subscribed_endpoint_ids: list[str] | tuple[str, ...] = (),
+        actor_type: str = "API_KEY",
+        actor_id: str = "system",
+        req_id: str | None = None,
+    ) -> dict[str, Any]:
         ...
 
 

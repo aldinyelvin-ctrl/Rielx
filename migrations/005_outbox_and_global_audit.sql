@@ -19,6 +19,14 @@ CREATE INDEX IF NOT EXISTS idx_outbox_events_tenant_created
     ON outbox_events (tenant_id, created_at DESC);
 
 -- 2. Extensión Transactional Outbox y Fencing Token en webhook_deliveries
+-- En el patrón outbox, una entrega recién encolada (PENDING) inicia con attempt = 0
+-- y claim_outbox_deliveries incrementa a attempt = 1 al tomar el primer intento real.
+ALTER TABLE webhook_deliveries
+    DROP CONSTRAINT IF EXISTS webhook_deliveries_attempt_check;
+
+ALTER TABLE webhook_deliveries
+    ADD CONSTRAINT webhook_deliveries_attempt_check CHECK (attempt >= 0);
+
 ALTER TABLE webhook_deliveries
     ADD COLUMN IF NOT EXISTS tenant_id TEXT,
     ADD COLUMN IF NOT EXISTS http_status INTEGER,
@@ -37,22 +45,36 @@ ALTER TABLE webhook_deliveries
 -- SELECT COUNT(*) FROM webhook_deliveries WHERE tenant_id IS NULL; -- debe ser 0
 -- ALTER TABLE webhook_deliveries ALTER COLUMN tenant_id SET NOT NULL;
 
-ALTER TABLE webhook_deliveries
-    ADD CONSTRAINT fk_webhook_deliveries_outbox_tenant
-    FOREIGN KEY (tenant_id, event_id)
-    REFERENCES outbox_events (tenant_id, event_id)
-    ON DELETE RESTRICT NOT VALID;
-
-ALTER TABLE webhook_deliveries
-    ADD CONSTRAINT fk_webhook_deliveries_endpoint_tenant
-    FOREIGN KEY (tenant_id, endpoint_id)
-    REFERENCES webhook_endpoints (tenant_id, id)
-    ON DELETE RESTRICT NOT VALID;
-
--- 1 fila de trabajo por (evento lógico, endpoint); previene entregas duplicadas.
-ALTER TABLE webhook_deliveries
-    ADD CONSTRAINT uq_webhook_delivery_event_endpoint
-    UNIQUE (event_id, endpoint_id);
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'fk_webhook_deliveries_outbox_tenant'
+    ) THEN
+        ALTER TABLE webhook_deliveries
+            ADD CONSTRAINT fk_webhook_deliveries_outbox_tenant
+            FOREIGN KEY (tenant_id, event_id)
+            REFERENCES outbox_events (tenant_id, event_id)
+            ON DELETE RESTRICT NOT VALID;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'fk_webhook_deliveries_endpoint_tenant'
+    ) THEN
+        ALTER TABLE webhook_deliveries
+            ADD CONSTRAINT fk_webhook_deliveries_endpoint_tenant
+            FOREIGN KEY (tenant_id, endpoint_id)
+            REFERENCES webhook_endpoints (tenant_id, id)
+            ON DELETE RESTRICT NOT VALID;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'uq_webhook_delivery_event_endpoint'
+    ) THEN
+        -- 1 fila de trabajo por (evento lógico, endpoint); previene entregas duplicadas.
+        ALTER TABLE webhook_deliveries
+            ADD CONSTRAINT uq_webhook_delivery_event_endpoint
+            UNIQUE (event_id, endpoint_id);
+    END IF;
+END
+$$;
 
 CREATE INDEX IF NOT EXISTS idx_webhook_outbox_claim
     ON webhook_deliveries (status, next_attempt_at, lease_expires_at)
