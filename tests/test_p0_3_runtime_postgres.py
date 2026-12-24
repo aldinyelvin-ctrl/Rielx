@@ -303,6 +303,7 @@ def test_auth_store_requires_secret_decryptor():
 )
 def test_live_postgres_end_to_end_and_tenant_isolation():
     from db_pool import create_connection_pool
+    from secret_crypto import SecretKeyRing
     from tenant_auth_store import PostgresAuditStore, PostgresTenantAuthStore
 
     dsn = os.environ["RIELX_DEV_DATABASE_URL"]
@@ -312,8 +313,11 @@ def test_live_postgres_end_to_end_and_tenant_isolation():
         tenant_b = f"t_p03_b_{uuid.uuid4().hex[:8]}"
         key_a = ApiKeyRecord(f"k_a_{uuid.uuid4().hex[:8]}", f"sec_{uuid.uuid4().hex}", "DEVELOPER", tenant_a)
         key_b = ApiKeyRecord(f"k_b_{uuid.uuid4().hex[:8]}", f"sec_{uuid.uuid4().hex}", "DEVELOPER", tenant_b)
+        key_ring = SecretKeyRing({"v1": os.urandom(32)}, active_version="v1")
+        enc_a = key_ring.encrypt(key_a.secret)
+        enc_b = key_ring.encrypt(key_b.secret)
 
-        auth_store = PostgresTenantAuthStore(pool=pool, env="development")
+        auth_store = PostgresTenantAuthStore(pool=pool, env="development", keyring=key_ring)
         audit_store = PostgresAuditStore(pool=pool, env="development")
         auth_store.create_tenant(tenant_id=tenant_a, name="Tenant A", environment="development")
         auth_store.create_tenant(tenant_id=tenant_b, name="Tenant B", environment="development")
@@ -321,21 +325,29 @@ def test_live_postgres_end_to_end_and_tenant_isolation():
             key_id=key_a.key_id,
             tenant_id=tenant_a,
             key_prefix=key_a.key_id[:8],
-            secret_ciphertext=f"ENC:{key_a.secret}",
+            secret_ciphertext=enc_a.ciphertext,
+            secret_nonce=enc_a.nonce,
+            key_version=enc_a.key_version,
+            encryption_alg=enc_a.encryption_alg,
+            kms_key_ref=enc_a.kms_key_ref,
             role=key_a.role,
         )
         auth_store.create_api_key(
             key_id=key_b.key_id,
             tenant_id=tenant_b,
             key_prefix=key_b.key_id[:8],
-            secret_ciphertext=f"ENC:{key_b.secret}",
+            secret_ciphertext=enc_b.ciphertext,
+            secret_nonce=enc_b.nonce,
+            key_version=enc_b.key_version,
+            encryption_alg=enc_b.encryption_alg,
+            kms_key_ref=enc_b.kms_key_ref,
             role=key_b.role,
         )
 
         app = create_dev_app(
             env="development",
             pool=pool,
-            secret_decryptor=lambda ct: ct.removeprefix("ENC:"),
+            key_ring=key_ring,
             adapters={"STELLAR": _FakeAdapter(verified=True)},
         )
         client = app.test_client()
