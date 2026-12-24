@@ -47,12 +47,22 @@ class ReconciliationWorker:
         self._internal_loader = internal_records_loader
         self.stop_event = stop_event if stop_event is not None else threading.Event()
 
-    def _load_inputs(self) -> dict[str, list[dict[str, Any]]]:
-        requests = list(
-            self._enterprise_store.list_payment_requests(
-                self.tenant_id, limit=self.batch_size
+    def _load_inputs(self, *, cursor: str | None = None) -> dict[str, Any]:
+        next_cursor: str | None = None
+        join_fn = getattr(self._recon_store, "list_payment_requests_with_verification", None)
+        if callable(join_fn):
+            requests, next_cursor = join_fn(
+                self.tenant_id,
+                cursor=cursor,
+                limit=self.batch_size,
             )
-        )
+            requests = list(requests)
+        else:
+            requests = list(
+                self._enterprise_store.list_payment_requests(
+                    self.tenant_id, limit=self.batch_size
+                )
+            )
         deliveries = list(
             self._webhook_store.list_deliveries(
                 self.tenant_id, limit=self.batch_size
@@ -95,11 +105,18 @@ class ReconciliationWorker:
             "payment_requests": requests,
             "internal_records": internal,
             "notifications": notifications,
+            "next_cursor": next_cursor,
         }
 
-    def run_once(self, *, run_id: str | None = None) -> ReconciliationRun:
+    def run_once(
+        self,
+        *,
+        run_id: str | None = None,
+        cursor: str | None = None,
+    ) -> ReconciliationRun:
         """Ejecuta una corrida idempotente de conciliación de solo lectura para `tenant_id`."""
-        inputs = self._load_inputs()
+        inputs = self._load_inputs(cursor=cursor)
+        self.last_next_cursor: str | None = inputs["next_cursor"]
         result = run_reconciliation(
             detected_payments=inputs["detected_payments"],
             verified_payments=inputs["verified_payments"],

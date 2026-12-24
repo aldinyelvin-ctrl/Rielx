@@ -547,6 +547,47 @@ class PostgresReconciliationStore(_BasePostgresStore):
                 )
 
     @_map_pg_errors
+    def list_payment_requests_with_verification(
+        self,
+        tenant_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 100,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Consulta read-only con JOIN a payment_verifications y paginación por cursor `id`."""
+        if not tenant_id or not tenant_id.strip():
+            raise ValueError("tenant_id requerido")
+        safe_limit = max(1, min(int(limit), 500))
+        clauses = ["pr.tenant_id = %s"]
+        params: list[Any] = [tenant_id.strip()]
+        if cursor and cursor.strip():
+            clauses.append("pr.id < %s")
+            params.append(cursor.strip())
+        params.append(safe_limit + 1)
+        sql = (
+            "SELECT pr.id, pr.tenant_id, pr.network, pr.symbol, pr.asset_id, "
+            "pr.amount, pr.internal_reference, pr.end_to_end_id, pr.status, "
+            "pr.created_at, pv.tx_hash AS verified_tx_hash, "
+            "pv.delivered_amount AS verified_delivered_amount "
+            "FROM payment_requests pr "
+            "LEFT JOIN payment_verifications pv "
+            "  ON pv.tenant_id = pr.tenant_id "
+            " AND pv.payment_request_id = pr.id "
+            " AND pv.verification_status = 'VERIFIED' "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY pr.id DESC LIMIT %s"
+        )
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, tuple(params))
+                rows = list(cur.fetchall())
+        next_cursor = None
+        if len(rows) > safe_limit:
+            rows = rows[:safe_limit]
+            next_cursor = rows[-1]["id"]
+        return rows, next_cursor
+
+    @_map_pg_errors
     def list_runs(self, tenant_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
         with self._connection() as conn:
             with conn.cursor() as cur:
