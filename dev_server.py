@@ -222,6 +222,7 @@ def create_dev_app(
     audit_store: Any | None = None,
     auth_store: Any | None = None,
     secret_decryptor: Callable[[str], str] | None = None,
+    key_ring: Any | None = None,
     panel_auth_store: PanelAuthStoreProtocol | None = None,
 ) -> Flask:
     """Crea la app local de integración Panel <-> Enterprise V1."""
@@ -273,8 +274,8 @@ def create_dev_app(
             auth_store
             if auth_store is not None
             else (
-                PostgresTenantAuthStore(pool=pool, env=resolved_env)
-                if key_lookup is None and secret_decryptor is not None
+                PostgresTenantAuthStore(pool=pool, env=resolved_env, keyring=key_ring)
+                if key_lookup is None
                 else None
             )
         )
