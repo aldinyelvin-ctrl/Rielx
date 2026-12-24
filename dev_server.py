@@ -57,6 +57,7 @@ from phase6_postgres_stores import (
     PostgresWebhookStore,
 )
 from replay_cache_store import PostgresReplayCache
+from reports_center import REPORT_CATEGORIES, build_report, export_report
 from storage_contract import StorageConflictError
 from tenant_auth_store import PostgresAuditStore, PostgresTenantAuthStore
 
@@ -939,15 +940,26 @@ def create_dev_app(
         return datetime.now(timezone.utc).date()
 
     def _handle_list_reports(*, tenant_id: str):
-        category = (request.args.get("category") or "PAYMENTS_RECEIVED").strip().upper()
+        raw_category = (request.args.get("category") or "PAYMENTS_RECEIVED").strip().upper()
+        category_aliases = {
+            "RECONCILIATION_DISCREPANCIES": "DISCREPANCIES",
+            "WEBHOOK_DELIVERIES": "NOTIFICATIONS",
+        }
+        category = category_aliases.get(raw_category, raw_category)
         fmt = (request.args.get("format") or "json").strip().lower()
         period = (request.args.get("period") or "month").strip().lower()
         today = datetime.now(timezone.utc).date()
 
-        if fmt not in ("json", "csv"):
+        if category not in REPORT_CATEGORIES:
+            return error_response(
+                "INVALID_CATEGORY",
+                f"category no soportada: {raw_category}",
+                status_code=422,
+            )
+        if fmt not in ("json", "csv", "txt", "pdf"):
             return error_response(
                 "INVALID_FORMAT",
-                "format debe ser json o csv",
+                "format debe ser json, csv, txt o pdf",
                 status_code=422,
             )
         if period not in ("day", "week", "month", "custom"):
@@ -979,7 +991,15 @@ def create_dev_app(
                     status_code=422,
                 )
 
-        if category in ("DISCREPANCIES", "RECONCILIATION_DISCREPANCIES"):
+        status_map = {
+            "PAYMENTS_VERIFIED": "VERIFIED",
+            "PENDING_REQUESTS": "PENDING",
+            "PARTIAL_PAYMENTS": "PARTIAL",
+            "OVERPAID_PAYMENTS": "OVERPAID",
+            "EXPIRED_REQUESTS": "EXPIRED",
+            "CANCELLED_REQUESTS": "CANCELLED",
+        }
+        if category == "DISCREPANCIES":
             if active_recon_store is not None:
                 source_rows = [
                     _normalize_record_dates(r)
@@ -991,7 +1011,15 @@ def create_dev_app(
                     for r in reconciliation_discrepancies
                     if r.get("tenant_id") == tenant_id
                 ]
-        elif category in ("NOTIFICATIONS", "WEBHOOK_DELIVERIES"):
+        elif category == "RECONCILIATIONS":
+            if active_recon_store is not None:
+                source_rows = [
+                    _normalize_record_dates(r)
+                    for r in active_recon_store.list_runs(tenant_id)
+                ]
+            else:
+                source_rows = []
+        elif category == "NOTIFICATIONS":
             if active_webhook_store is not None:
                 source_rows = [
                     _normalize_delivery(r)
@@ -1003,20 +1031,15 @@ def create_dev_app(
                     for r in webhook_deliveries
                     if r.get("tenant_id") == tenant_id
                 ]
-        elif category == "PAYMENTS_VERIFIED":
+        elif category in status_map:
             source_rows = [
                 _normalize_record_dates(r)
                 for r in active_store.list_payment_requests(
-                    tenant_id, status="VERIFIED"
+                    tenant_id, status=status_map[category]
                 )
             ]
-        elif category == "PENDING_REQUESTS":
-            source_rows = [
-                _normalize_record_dates(r)
-                for r in active_store.list_payment_requests(
-                    tenant_id, status="PENDING"
-                )
-            ]
+        elif category in ("LATE_PAYMENTS", "FEES", "UNASSOCIATED_PAYMENTS"):
+            source_rows = []
         else:
             source_rows = [
                 _normalize_record_dates(r)
@@ -1073,11 +1096,30 @@ def create_dev_app(
                 },
             )
 
+        if fmt in ("txt", "pdf"):
+            report_doc = build_report(
+                category=category,
+                records=filtered,
+                period_start=d_from.isoformat(),
+                period_end=d_to.isoformat(),
+            )
+            exported = export_report(report_doc, fmt.upper())
+            mime = "text/plain; charset=utf-8" if fmt == "txt" else "application/pdf"
+            filename = f"rielx_{category}_{d_to.isoformat()}_{period}.{fmt}"
+            return Response(
+                exported,
+                status=200,
+                headers={
+                    "Content-Type": mime,
+                    "Content-Disposition": f'attachment; filename="{filename}"',
+                },
+            )
+
         return (
             jsonify(
                 {
                     "success": True,
-                    "category": category,
+                    "category": raw_category,
                     "period": period,
                     "date_from": d_from.isoformat(),
                     "date_to": d_to.isoformat(),
