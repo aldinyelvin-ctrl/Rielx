@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from db_pool import create_connection_pool
 from phase6_postgres_stores import PostgresWebhookStore
+from secret_crypto import SecretCryptoError, SecretKeyRing, resolve_secret
 from webhooks_engine import sign_webhook_payload
 
 logger = logging.getLogger(__name__)
@@ -104,6 +105,8 @@ class WebhookWorker:
         backoff_max_seconds: int = 3600,
         http_sender: HttpSender | None = None,
         secret_decryptor: Callable[[str], str] | None = None,
+        keyring: SecretKeyRing | None = None,
+        allow_legacy_plain: bool = True,
         clock_utc: Callable[[], datetime] | None = None,
         stop_event: threading.Event | None = None,
     ) -> None:
@@ -118,13 +121,31 @@ class WebhookWorker:
         self.backoff_max_seconds = max(self.backoff_base_seconds, int(backoff_max_seconds))
         self._http_sender = http_sender or default_http_sender
         self._secret_decryptor = secret_decryptor
+        self._keyring = keyring
+        self._allow_legacy_plain = bool(allow_legacy_plain)
         self._clock_utc = clock_utc or (lambda: datetime.now(timezone.utc))
         self.stop_event = stop_event if stop_event is not None else threading.Event()
 
-    def _decrypt_secret(self, raw_secret: str) -> str:
-        if self._secret_decryptor is not None:
-            return self._secret_decryptor(raw_secret)
-        return raw_secret
+    def _resolve_endpoint_secret(
+        self,
+        endpoint: dict[str, Any],
+        delivery: dict[str, Any],
+    ) -> str:
+        alg = (endpoint.get("encryption_alg") or "LEGACY_PLAIN").strip()
+        if self._secret_decryptor is not None and alg == "LEGACY_PLAIN":
+            return self._secret_decryptor(endpoint["active_secret"])
+        effective_version = delivery.get("secret_key_version") or endpoint.get(
+            "secret_key_version"
+        )
+        return resolve_secret(
+            keyring=self._keyring,
+            legacy_plain=endpoint.get("active_secret"),
+            ciphertext=endpoint.get("active_secret_ciphertext"),
+            nonce=endpoint.get("active_secret_nonce"),
+            key_version=effective_version,
+            encryption_alg=alg,
+            allow_legacy_plain=self._allow_legacy_plain,
+        )
 
     def _mark(
         self,
@@ -186,7 +207,21 @@ class WebhookWorker:
                 separators=(",", ":"),
             ).encode("utf-8")
 
-        secret = self._decrypt_secret(endpoint["active_secret"])
+        try:
+            secret = self._resolve_endpoint_secret(endpoint, delivery)
+        except SecretCryptoError:
+            logger.warning(
+                "Error descifrando secreto webhook [delivery_id=%s endpoint_id=%s tenant=%s]",
+                delivery["delivery_id"],
+                endpoint_id,
+                tenant_id,
+            )
+            return self._mark(
+                delivery,
+                status="FAILED",
+                http_status=None,
+                last_error="SECRET_DECRYPT_ERROR",
+            )
         signature = sign_webhook_payload(secret, event_id, ts_str, raw_payload)
         headers = {
             "Content-Type": "application/json",
