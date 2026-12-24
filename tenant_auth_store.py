@@ -12,6 +12,10 @@ from psycopg.rows import dict_row
 
 from db_pool import validate_pool_requirement
 
+VALID_ENCRYPTION_ALGS: frozenset[str] = frozenset(
+    {"LEGACY_PLAIN", "AES-256-GCM", "KMS_ENVELOPE"}
+)
+
 
 def _json_default(obj: Any) -> Any:
     if isinstance(obj, Decimal):
@@ -176,23 +180,40 @@ class PostgresTenantAuthStore(_PooledStoreBase):
         secret_ciphertext: str,
         role: str,
         key_version: str = "v1",
+        secret_nonce: str | None = None,
+        encryption_alg: str = "AES-256-GCM",
+        kms_key_ref: str | None = None,
         expires_at: str | None = None,
         actor_type: str = "SYSTEM",
         actor_id: str = "system",
     ) -> dict[str, Any]:
+        if encryption_alg not in VALID_ENCRYPTION_ALGS:
+            raise ValueError(f"encryption_alg inválido: {encryption_alg}")
         with self._connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     INSERT INTO api_keys (
                         key_id, tenant_id, key_prefix, secret_ciphertext,
-                        key_version, role, expires_at
+                        key_version, secret_nonce, encryption_alg, kms_key_ref,
+                        role, expires_at
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING key_id, tenant_id, key_prefix, key_version,
                               role, revoked_at, expires_at, created_at
                     """,
-                    (key_id, tenant_id, key_prefix, secret_ciphertext, key_version, role, expires_at),
+                    (
+                        key_id,
+                        tenant_id,
+                        key_prefix,
+                        secret_ciphertext,
+                        key_version,
+                        secret_nonce,
+                        encryption_alg,
+                        kms_key_ref,
+                        role,
+                        expires_at,
+                    ),
                 )
                 row = cur.fetchone()
                 cur.execute(
@@ -203,7 +224,19 @@ class PostgresTenantAuthStore(_PooledStoreBase):
                     )
                     VALUES (%s, %s, %s, 'api_key.created', 'API_KEY', %s, %s::jsonb)
                     """,
-                    (tenant_id, actor_type, actor_id, key_id, json.dumps({"role": role, "key_version": key_version})),
+                    (
+                        tenant_id,
+                        actor_type,
+                        actor_id,
+                        key_id,
+                        json.dumps(
+                            {
+                                "role": role,
+                                "key_version": key_version,
+                                "encryption_alg": encryption_alg,
+                            }
+                        ),
+                    ),
                 )
                 return row
 
@@ -213,6 +246,7 @@ class PostgresTenantAuthStore(_PooledStoreBase):
                 cur.execute(
                     """
                     SELECT key_id, tenant_id, key_prefix, secret_ciphertext,
+                           secret_nonce, encryption_alg, kms_key_ref,
                            key_version, role, expires_at
                     FROM api_keys
                     WHERE key_id = %s

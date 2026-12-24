@@ -18,6 +18,10 @@ from storage_contract import (
     StorageUnavailableError,
 )
 
+VALID_ENCRYPTION_ALGS: frozenset[str] = frozenset(
+    {"LEGACY_PLAIN", "AES-256-GCM", "KMS_ENVELOPE"}
+)
+
 
 def _json_default(obj: Any) -> Any:
     if isinstance(obj, Decimal):
@@ -128,18 +132,33 @@ class PostgresWebhookStore(_BasePostgresStore):
     @_map_pg_errors
     def save_endpoint(self, endpoint: dict[str, Any]) -> None:
         events = endpoint.get("events", ["payment.verified"])
+        encryption_alg = endpoint.get("encryption_alg", "LEGACY_PLAIN")
+        if encryption_alg not in VALID_ENCRYPTION_ALGS:
+            raise ValueError(f"encryption_alg inválido: {encryption_alg}")
+        secret_key_version = endpoint.get("secret_key_version", "v1")
         with self._connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     INSERT INTO webhook_endpoints (
-                        id, tenant_id, url, active_secret, previous_secret, enabled, events
+                        id, tenant_id, url, active_secret, previous_secret,
+                        active_secret_ciphertext, active_secret_nonce,
+                        previous_secret_ciphertext, previous_secret_nonce,
+                        secret_key_version, encryption_alg, kms_key_ref,
+                        enabled, events
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
                     ON CONFLICT (id) DO UPDATE SET
                         url = EXCLUDED.url,
                         active_secret = EXCLUDED.active_secret,
                         previous_secret = EXCLUDED.previous_secret,
+                        active_secret_ciphertext = EXCLUDED.active_secret_ciphertext,
+                        active_secret_nonce = EXCLUDED.active_secret_nonce,
+                        previous_secret_ciphertext = EXCLUDED.previous_secret_ciphertext,
+                        previous_secret_nonce = EXCLUDED.previous_secret_nonce,
+                        secret_key_version = EXCLUDED.secret_key_version,
+                        encryption_alg = EXCLUDED.encryption_alg,
+                        kms_key_ref = EXCLUDED.kms_key_ref,
                         enabled = EXCLUDED.enabled,
                         events = EXCLUDED.events
                     WHERE webhook_endpoints.tenant_id = EXCLUDED.tenant_id
@@ -150,6 +169,13 @@ class PostgresWebhookStore(_BasePostgresStore):
                         endpoint["url"],
                         endpoint["active_secret"],
                         endpoint.get("previous_secret"),
+                        endpoint.get("active_secret_ciphertext"),
+                        endpoint.get("active_secret_nonce"),
+                        endpoint.get("previous_secret_ciphertext"),
+                        endpoint.get("previous_secret_nonce"),
+                        secret_key_version,
+                        encryption_alg,
+                        endpoint.get("kms_key_ref"),
                         endpoint.get("enabled", True),
                         json.dumps(events),
                     ),
@@ -189,7 +215,10 @@ class PostgresWebhookStore(_BasePostgresStore):
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT id, tenant_id, url, active_secret, enabled
+                    SELECT id, tenant_id, url, active_secret,
+                           active_secret_ciphertext, active_secret_nonce,
+                           secret_key_version, encryption_alg, kms_key_ref,
+                           enabled
                     FROM webhook_endpoints
                     WHERE tenant_id = %s AND id = %s
                     """,
@@ -204,32 +233,60 @@ class PostgresWebhookStore(_BasePostgresStore):
         tenant_id: str,
         endpoint_id: str,
         new_secret: str,
+        new_secret_ciphertext: str | None = None,
+        new_secret_nonce: str | None = None,
+        new_key_version: str | None = None,
+        encryption_alg: str | None = None,
+        kms_key_ref: str | None = None,
         actor_type: str = "USER",
         actor_id: str = "system",
     ) -> bool:
+        if encryption_alg is not None and encryption_alg not in VALID_ENCRYPTION_ALGS:
+            raise ValueError(f"encryption_alg inválido: {encryption_alg}")
         with self._connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     UPDATE webhook_endpoints
                     SET previous_secret = active_secret,
-                        active_secret = %s
+                        active_secret = %s,
+                        previous_secret_ciphertext = active_secret_ciphertext,
+                        previous_secret_nonce = active_secret_nonce,
+                        active_secret_ciphertext = COALESCE(%s, active_secret_ciphertext),
+                        active_secret_nonce = COALESCE(%s, active_secret_nonce),
+                        secret_key_version = COALESCE(%s, secret_key_version),
+                        encryption_alg = COALESCE(%s, encryption_alg),
+                        kms_key_ref = COALESCE(%s, kms_key_ref)
                     WHERE tenant_id = %s AND id = %s
                     RETURNING id
                     """,
-                    (new_secret, tenant_id, endpoint_id),
+                    (
+                        new_secret,
+                        new_secret_ciphertext,
+                        new_secret_nonce,
+                        new_key_version,
+                        encryption_alg,
+                        kms_key_ref,
+                        tenant_id,
+                        endpoint_id,
+                    ),
                 )
                 if cur.fetchone() is None:
                     return False
+                audit_details: dict[str, Any] = {}
+                if new_key_version is not None:
+                    audit_details["secret_key_version"] = new_key_version
+                if encryption_alg is not None:
+                    audit_details["encryption_alg"] = encryption_alg
                 cur.execute(
                     """
                     INSERT INTO audit_events (
                         tenant_id, actor_type, actor_id, action,
                         resource_type, resource_id, details
                     )
-                    VALUES (%s, %s, %s, 'webhook_endpoint.secret_rotated', 'WEBHOOK_ENDPOINT', %s, '{}'::jsonb)
+                    VALUES (%s, %s, %s, 'webhook_endpoint.secret_rotated', 'WEBHOOK_ENDPOINT', %s, %s::jsonb)
                     """,
-                    (tenant_id, actor_type, actor_id, endpoint_id),
+                    (tenant_id, actor_type, actor_id, endpoint_id, json.dumps(audit_details)),
                 )
                 return True
 
@@ -243,9 +300,9 @@ class PostgresWebhookStore(_BasePostgresStore):
                     """
                     INSERT INTO webhook_deliveries (
                         delivery_id, event_id, endpoint_id, tenant_id, event_type,
-                        payload, attempt, status, next_attempt_at
+                        payload, attempt, status, secret_key_version, next_attempt_at
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, NOW())
+                    VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, NOW())
                     ON CONFLICT (event_id, endpoint_id) DO NOTHING
                     """,
                     (
@@ -257,6 +314,7 @@ class PostgresWebhookStore(_BasePostgresStore):
                         payload_json,
                         delivery["attempt"],
                         delivery["status"],
+                        delivery.get("secret_key_version"),
                     ),
                 )
 
