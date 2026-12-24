@@ -174,8 +174,19 @@ def _normalize_delivery(row: dict[str, Any]) -> dict[str, Any]:
 
 def _make_auth_lookup(
     auth_store: Any,
-    secret_decryptor: Callable[[str], str] | None,
+    secret_decryptor: Callable[[str], str] | None = None,
 ) -> Callable[[str], ApiKeyRecord | None]:
+    get_record = getattr(auth_store, "get_active_api_key_record", None)
+    if callable(get_record):
+
+        def _lookup_record(key_id: str) -> ApiKeyRecord | None:
+            record = get_record(key_id)
+            if record is None:
+                return None
+            return record
+
+        return _lookup_record
+
     if secret_decryptor is None:
         raise ValueError("secret_decryptor requerido cuando se inyecta auth_store sin key_lookup")
 
