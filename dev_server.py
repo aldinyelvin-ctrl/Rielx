@@ -1069,7 +1069,7 @@ def create_dev_app(
                 {
                     "id": f"rep_{uuid.uuid4().hex[:16]}",
                     "tenant_id": tenant_id,
-                    "category": category,
+                    "category": raw_category,
                     "period_start": d_from.isoformat(),
                     "period_end": d_to.isoformat(),
                     "format": fmt.upper(),
