@@ -59,6 +59,7 @@ jobs:
               "006_panel_users_and_sessions.sql",
               "007_replay_cache.sql",
               "008_secret_encryption_metadata.sql",
+              "009_wallet_challenges_and_sessions.sql",
           ]
           dsn = os.environ["RIELX_DEV_DATABASE_URL"]
           with psycopg.connect(dsn, autocommit=True) as conn:
