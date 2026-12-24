@@ -11,6 +11,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 from db_pool import validate_pool_requirement
+from enterprise_auth import ApiKeyRecord
+from secret_crypto import SecretKeyRing, resolve_secret
 
 VALID_ENCRYPTION_ALGS: frozenset[str] = frozenset(
     {"LEGACY_PLAIN", "AES-256-GCM", "KMS_ENVELOPE"}
@@ -140,6 +142,25 @@ class PostgresAuditStore(_PooledStoreBase):
 class PostgresTenantAuthStore(_PooledStoreBase):
     """Persistencia de tenants y api_keys (secret_ciphertext para HMAC-SHA256)."""
 
+    def __init__(
+        self,
+        dsn: str | None = None,
+        *,
+        pool: Any | None = None,
+        env: str = "development",
+        connect_timeout: int = 5,
+        keyring: SecretKeyRing | None = None,
+        allow_legacy_plain: bool = True,
+    ) -> None:
+        super().__init__(
+            dsn=dsn,
+            pool=pool,
+            env=env,
+            connect_timeout=connect_timeout,
+        )
+        self._keyring = keyring
+        self._allow_legacy_plain = bool(allow_legacy_plain)
+
     def create_tenant(
         self,
         *,
@@ -256,6 +277,40 @@ class PostgresTenantAuthStore(_PooledStoreBase):
                     (key_id,),
                 )
                 return cur.fetchone()
+
+    def get_active_api_key_record(
+        self,
+        key_id: str,
+        *,
+        keyring: SecretKeyRing | None = None,
+        allow_legacy_plain: bool | None = None,
+    ) -> ApiKeyRecord | None:
+        """Resuelve un `ApiKeyRecord` interno con dual-read (`AES-256-GCM`, `LEGACY_PLAIN`, `NULL`)."""
+        row = self.get_active_api_key(key_id)
+        if row is None:
+            return None
+        effective_ring = keyring if keyring is not None else self._keyring
+        effective_allow_legacy = (
+            self._allow_legacy_plain
+            if allow_legacy_plain is None
+            else bool(allow_legacy_plain)
+        )
+        alg = (row.get("encryption_alg") or "LEGACY_PLAIN").strip()
+        secret = resolve_secret(
+            keyring=effective_ring,
+            legacy_plain=row.get("secret_ciphertext") if alg == "LEGACY_PLAIN" else None,
+            ciphertext=row.get("secret_ciphertext"),
+            nonce=row.get("secret_nonce"),
+            key_version=row.get("secret_key_version") or row.get("key_version"),
+            encryption_alg=alg,
+            allow_legacy_plain=effective_allow_legacy,
+        )
+        return ApiKeyRecord(
+            key_id=row["key_id"],
+            secret=secret,
+            role=row["role"],
+            tenant_id=row["tenant_id"],
+        )
 
     def revoke_api_key(
         self,
