@@ -65,6 +65,7 @@ from blockchain_adapter_contract import BlockchainAdapterProtocol
 from ethereum_adapter import EthereumAdapter, EthereumAdapterError
 from solana_adapter import SolanaAdapter, SolanaAdapterError
 from stellar_adapter import StellarAdapter, StellarAdapterError
+from xrpl_adapter import build_xrpl_multiprovider_from_env
 from webhooks_engine import (
     WebhookEndpoint,
     create_delivery as create_webhook_delivery,
@@ -375,15 +376,17 @@ def create_dev_app(
                     "payload": event_payload,
                 }
             )
-    resolved_adapters: dict[str, BlockchainAdapterProtocol] = (
-        dict(adapters)
-        if adapters is not None
-        else {
+    if adapters is not None:
+        resolved_adapters: dict[str, BlockchainAdapterProtocol] = dict(adapters)
+    else:
+        resolved_adapters = {
             "STELLAR": StellarAdapter(env=resolved_env),
             "SOLANA": SolanaAdapter(env=resolved_env),
             "ETHEREUM": EthereumAdapter(env=resolved_env),
         }
-    )
+        xrpl_mp = build_xrpl_multiprovider_from_env(env=resolved_env)
+        if xrpl_mp is not None:
+            resolved_adapters["XRPL"] = xrpl_mp
 
     if key_lookup is not None:
         resolved_lookup = key_lookup

@@ -30,6 +30,65 @@ TESTNET_URL = "https://s.altnet.rippletest.net:51234"
 _DROPS_PER_XRP = Decimal("1000000")
 _PARTIAL_PAYMENT_FLAG = 0x00020000
 _TX_HASH = re.compile(r"^[A-Fa-f0-9]{64}$")
+XRPL_ALLOWED_ENVS: frozenset[str] = frozenset({"development", "sandbox"})
+_XRPL_MAINNET_MARKERS: tuple[str, ...] = (
+    "xrplcluster.com",
+    "s1.ripple.com",
+    "s2.ripple.com",
+    "xrpl.ws",
+    "xrpl.org",
+)
+_REAL_DISCREPANCY_STATUSES: frozenset[str] = frozenset(
+    {
+        "PARTIAL_PAYMENT",
+        "AMOUNT_MISMATCH",
+        "DESTINATION_MISMATCH",
+        "SOURCE_MISMATCH",
+        "ASSET_MISMATCH",
+        "TX_FAILED",
+        "HASH_MISMATCH",
+        "NOT_PAYMENT",
+        "INVALID_TX_HASH",
+    }
+)
+
+
+def _validate_xrpl_env_and_url(*, env: str | None, rpc_url: str) -> tuple[str, str]:
+    resolved_env = (
+        env if env is not None else os.environ.get("RIELX_ENV", "development")
+    ).strip().lower()
+    if resolved_env not in XRPL_ALLOWED_ENVS:
+        raise ValueError(
+            f"XRPLJsonRpcProvider solo está permitido en development/sandbox, no en {resolved_env}"
+        )
+    norm_url = (rpc_url or "").strip().rstrip("/")
+    if not norm_url or not norm_url.startswith(("http://", "https://")):
+        raise ValueError("rpc_url de XRPL debe ser una URL HTTP/HTTPS válida")
+    lower_url = norm_url.lower()
+    if (
+        "testnet" not in lower_url
+        and "altnet" not in lower_url
+        and "devnet" not in lower_url
+        and any(marker in lower_url for marker in _XRPL_MAINNET_MARKERS)
+    ):
+        raise ValueError(
+            "XRPL Mainnet no está permitido en development/sandbox; use Testnet"
+        )
+    return resolved_env, norm_url
+
+
+def _parse_exact_decimal(value) -> Decimal | None:
+    if isinstance(value, (float, bool)):
+        return None
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
+    if isinstance(value, str) and value.strip():
+        try:
+            dec = Decimal(value.strip())
+            return dec if dec.is_finite() else None
+        except InvalidOperation:
+            return None
+    return None
 
 
 class XRPLAdapter(PaymentAdapter):
@@ -393,6 +452,172 @@ class XRPLAdapter(PaymentAdapter):
         )
 
 
+class XRPLJsonRpcProvider:
+    """Proveedor XRPL JSON-RPC de solo lectura para verificación multi-proveedor."""
+
+    def __init__(
+        self,
+        *,
+        provider_name: str,
+        rpc_url: str = TESTNET_URL,
+        env: str | None = None,
+        client=None,
+        tx_fetcher=None,
+        issuers: dict[str, str | None] | None = None,
+    ) -> None:
+        resolved_env, norm_url = _validate_xrpl_env_and_url(env=env, rpc_url=rpc_url)
+        if not provider_name or not provider_name.strip():
+            raise ValueError("provider_name es obligatorio")
+        self.provider_name = provider_name.strip()
+        self.env = resolved_env
+        self.rpc_url = norm_url
+        self._client = client
+        self._tx_fetcher = tx_fetcher
+        self._issuers = dict(issuers) if issuers is not None else {}
+
+    def _resolve_asset(self, asset_id: str) -> tuple[Asset, int]:
+        from asset_catalog import get_asset_spec
+
+        mapping = {
+            "xrpl:XRP:native": "XRP",
+            "xrpl:RLUSD:issuer": "RLUSD",
+            "xrpl:USDC:issuer": "USDC",
+        }
+        symbol = mapping.get(asset_id)
+        if symbol is None:
+            raise ValueError(f"asset_id no soportado en XRPL: {asset_id}")
+        spec = get_asset_spec("XRPL", symbol, require_active=True)
+        if symbol == "XRP":
+            return Asset("XRP"), spec.decimals
+        issuer = self._issuers.get(symbol) or os.environ.get(f"XRPL_{symbol}_ISSUER")
+        if not issuer:
+            raise ValueError(f"Issuer XRPL no configurado para {symbol}")
+        return Asset(symbol, issuer=issuer), spec.decimals
+
+    @staticmethod
+    def _extract_decimal(value, asset: Asset) -> Decimal | None:
+        if value in (None, "unavailable"):
+            return None
+        try:
+            if asset.is_xrp and isinstance(value, str):
+                return Decimal(value) / _DROPS_PER_XRP
+            if (
+                isinstance(value, dict)
+                and str(value.get("currency", "")).upper() == asset.ledger_currency
+                and value.get("issuer") == asset.issuer
+            ):
+                return _parse_exact_decimal(value.get("value"))
+        except (InvalidOperation, KeyError):
+            return None
+        return None
+
+    @staticmethod
+    def _amount_matches(value, asset: Asset, expected: Decimal) -> bool:
+        try:
+            if asset.is_xrp:
+                return isinstance(value, str) and Decimal(value) == (
+                    expected * _DROPS_PER_XRP
+                )
+            return (
+                isinstance(value, dict)
+                and str(value.get("currency", "")).upper() == asset.ledger_currency
+                and value.get("issuer") == asset.issuer
+                and _parse_exact_decimal(value.get("value")) == expected
+            )
+        except (InvalidOperation, KeyError):
+            return False
+
+    def _fetch_tx(self, tx_hash: str) -> dict | None:
+        if self._tx_fetcher is not None:
+            return self._tx_fetcher(tx_hash)
+        client = self._client or JsonRpcClient(self.rpc_url)
+        response = client.request(Tx(transaction=tx_hash))
+        if not response.is_successful():
+            return None
+        return response.result
+
+    def check_tx(
+        self,
+        tx_hash: str,
+        *,
+        expected_destination: str,
+        expected_amount: str,
+        asset_id: str,
+        expected_source: str | None = None,
+    ):
+        from blockchain_adapter_contract import ProviderVerification
+
+        def fail(status: str, *, delivered: str | None = None, ledger: int | None = None):
+            return ProviderVerification(
+                provider_name=self.provider_name,
+                verified=False,
+                tx_hash=tx_hash,
+                delivered_amount=delivered,
+                ledger_index=ledger,
+                raw_status=status,
+            )
+
+        if not isinstance(tx_hash, str) or not _TX_HASH.fullmatch(tx_hash.strip()):
+            return fail("INVALID_TX_HASH")
+        norm_hash = tx_hash.strip()
+
+        expected_dec = _parse_exact_decimal(expected_amount)
+        if expected_dec is None or expected_dec <= 0:
+            raise ValueError("expected_amount debe ser Decimal o string decimal positivo")
+
+        asset, max_decimals = self._resolve_asset(asset_id)
+        exp = expected_dec.as_tuple().exponent
+        if isinstance(exp, int) and exp < -max_decimals:
+            raise ValueError(f"Precisión excede {max_decimals} decimales para {asset.currency}")
+
+        try:
+            result = self._fetch_tx(norm_hash)
+        except Exception:
+            return fail("PROVIDER_UNAVAILABLE")
+
+        if result is None:
+            return fail("NOT_FOUND")
+
+        ledger_raw = result.get("ledger_index")
+        ledger_index = int(ledger_raw) if ledger_raw is not None else None
+        meta = result.get("meta") or {}
+        tx_result = meta.get("TransactionResult", "unknown")
+        delivered_dec = self._extract_decimal(meta.get("delivered_amount"), asset)
+        delivered_str = str(delivered_dec) if delivered_dec is not None else None
+
+        if result.get("validated") is not True:
+            return fail("PENDING", delivered=delivered_str, ledger=ledger_index)
+        if result.get("hash", norm_hash).upper() != norm_hash.upper():
+            return fail("HASH_MISMATCH", delivered=delivered_str, ledger=ledger_index)
+
+        tx_json = result.get("tx_json") or {}
+        if tx_json.get("TransactionType") != "Payment":
+            return fail("NOT_PAYMENT", delivered=delivered_str, ledger=ledger_index)
+        if tx_result != "tesSUCCESS":
+            return fail("TX_FAILED", delivered=delivered_str, ledger=ledger_index)
+        if int(tx_json.get("Flags", 0)) & _PARTIAL_PAYMENT_FLAG:
+            return fail("PARTIAL_PAYMENT", delivered=delivered_str, ledger=ledger_index)
+        if tx_json.get("Destination") != expected_destination:
+            return fail("DESTINATION_MISMATCH", delivered=delivered_str, ledger=ledger_index)
+        if expected_source is not None and tx_json.get("Account") != expected_source:
+            return fail("SOURCE_MISMATCH", delivered=delivered_str, ledger=ledger_index)
+
+        payment_amount = tx_json.get("Amount", tx_json.get("DeliverMax"))
+        if not self._amount_matches(payment_amount, asset, expected_dec):
+            return fail("ASSET_MISMATCH", delivered=delivered_str, ledger=ledger_index)
+        if delivered_dec is None or delivered_dec != expected_dec:
+            return fail("AMOUNT_MISMATCH", delivered=delivered_str, ledger=ledger_index)
+
+        return ProviderVerification(
+            provider_name=self.provider_name,
+            verified=True,
+            tx_hash=norm_hash,
+            delivered_amount=str(delivered_dec),
+            ledger_index=ledger_index,
+            raw_status="SUCCESS",
+        )
+
+
 class XRPLMultiProviderAdapter:
     """Adaptador XRPL multi-proveedor alineado con BlockchainAdapterProtocol."""
 
@@ -401,6 +626,35 @@ class XRPLMultiProviderAdapter:
     def __init__(self, primary_provider, secondary_provider=None) -> None:
         self._primary = primary_provider
         self._secondary = secondary_provider
+
+    @staticmethod
+    def _safe_check(
+        provider,
+        tx_hash: str,
+        *,
+        expected_destination: str,
+        expected_amount: str,
+        asset_id: str,
+        expected_source: str | None,
+    ):
+        from blockchain_adapter_contract import ProviderVerification
+
+        provider_name = getattr(provider, "provider_name", "unknown-xrpl-provider")
+        try:
+            return provider.check_tx(
+                tx_hash,
+                expected_destination=expected_destination,
+                expected_amount=expected_amount,
+                asset_id=asset_id,
+                expected_source=expected_source,
+            )
+        except Exception:
+            return ProviderVerification(
+                provider_name=provider_name,
+                verified=False,
+                tx_hash=tx_hash,
+                raw_status="PROVIDER_UNAVAILABLE",
+            )
 
     def verify_transaction(
         self,
@@ -412,12 +666,10 @@ class XRPLMultiProviderAdapter:
         expected_source: str | None = None,
         metadata: dict | None = None,
     ):
-        from blockchain_adapter_contract import (
-            MultiProviderVerificationResult,
-            ProviderVerification,
-        )
+        from blockchain_adapter_contract import MultiProviderVerificationResult
 
-        p1 = self._primary.check_tx(
+        p1 = self._safe_check(
+            self._primary,
             tx_hash,
             expected_destination=expected_destination,
             expected_amount=expected_amount,
@@ -433,11 +685,12 @@ class XRPLMultiProviderAdapter:
                 network=self.network,
                 asset_id=asset_id,
                 discrepancy_detected=True,
-                discrepancy_reason="Falta proveedor secundario independiente",
+                discrepancy_reason="SINGLE_PROVIDER_ONLY",
                 provider_results=tuple(results),
             )
 
-        p2 = self._secondary.check_tx(
+        p2 = self._safe_check(
+            self._secondary,
             tx_hash,
             expected_destination=expected_destination,
             expected_amount=expected_amount,
@@ -446,13 +699,78 @@ class XRPLMultiProviderAdapter:
         )
         results.append(p2)
 
-        if p1.verified and p2.verified and p1.delivered_amount == p2.delivered_amount:
+        # Consenso estricto: ambos verificados, mismo hash y mismo Decimal exacto.
+        if p1.verified and p2.verified:
+            d1 = _parse_exact_decimal(p1.delivered_amount)
+            d2 = _parse_exact_decimal(p2.delivered_amount)
+            same_hash = p1.tx_hash.upper() == p2.tx_hash.upper() == tx_hash.upper()
+            if same_hash and d1 is not None and d2 is not None and d1 == d2:
+                return MultiProviderVerificationResult(
+                    verified=True,
+                    tx_hash=tx_hash,
+                    network=self.network,
+                    asset_id=asset_id,
+                    discrepancy_detected=False,
+                    provider_results=tuple(results),
+                )
             return MultiProviderVerificationResult(
-                verified=True,
+                verified=False,
+                tx_hash=tx_hash,
+                network=self.network,
+                asset_id=asset_id,
+                discrepancy_detected=True,
+                discrepancy_reason="PROVIDER_DISCREPANCY",
+                provider_results=tuple(results),
+            )
+
+        statuses = {p1.raw_status or "UNKNOWN", p2.raw_status or "UNKNOWN"}
+        real_discrepancies = statuses & _REAL_DISCREPANCY_STATUSES
+        if real_discrepancies:
+            if len(real_discrepancies) == 1 and p1.raw_status == p2.raw_status:
+                reason = next(iter(real_discrepancies))
+            else:
+                reason = "PROVIDER_DISCREPANCY"
+            return MultiProviderVerificationResult(
+                verified=False,
+                tx_hash=tx_hash,
+                network=self.network,
+                asset_id=asset_id,
+                discrepancy_detected=True,
+                discrepancy_reason=reason,
+                provider_results=tuple(results),
+            )
+
+        # Lag de replicación / timeout transitorio -> PENDING_VERIFICATION (sin discrepancia falsa).
+        if "PENDING" in statuses or "TX_PENDING" in statuses:
+            return MultiProviderVerificationResult(
+                verified=False,
                 tx_hash=tx_hash,
                 network=self.network,
                 asset_id=asset_id,
                 discrepancy_detected=False,
+                discrepancy_reason="TX_PENDING",
+                provider_results=tuple(results),
+            )
+
+        if "PROVIDER_UNAVAILABLE" in statuses:
+            return MultiProviderVerificationResult(
+                verified=False,
+                tx_hash=tx_hash,
+                network=self.network,
+                asset_id=asset_id,
+                discrepancy_detected=False,
+                discrepancy_reason="PROVIDER_UNAVAILABLE",
+                provider_results=tuple(results),
+            )
+
+        if statuses == {"NOT_FOUND"}:
+            return MultiProviderVerificationResult(
+                verified=False,
+                tx_hash=tx_hash,
+                network=self.network,
+                asset_id=asset_id,
+                discrepancy_detected=True,
+                discrepancy_reason="TX_NOT_FOUND",
                 provider_results=tuple(results),
             )
 
@@ -462,9 +780,34 @@ class XRPLMultiProviderAdapter:
             network=self.network,
             asset_id=asset_id,
             discrepancy_detected=True,
-            discrepancy_reason="Discrepancia entre proveedor principal y secundario",
+            discrepancy_reason="PROVIDER_DISCREPANCY",
             provider_results=tuple(results),
         )
+
+
+def build_xrpl_multiprovider_from_env(
+    *, env: str | None = None
+) -> XRPLMultiProviderAdapter | None:
+    """Construye XRPLMultiProviderAdapter desde variables de entorno (Local-First)."""
+    primary_url = os.environ.get("RIELX_XRPL_RPC_PRIMARY_URL", "").strip()
+    secondary_url = os.environ.get("RIELX_XRPL_RPC_SECONDARY_URL", "").strip()
+    if not primary_url:
+        return None
+    primary = XRPLJsonRpcProvider(
+        provider_name="xrpl-rpc-primary",
+        rpc_url=primary_url,
+        env=env,
+    )
+    secondary = (
+        XRPLJsonRpcProvider(
+            provider_name="xrpl-rpc-secondary",
+            rpc_url=secondary_url,
+            env=env,
+        )
+        if secondary_url
+        else None
+    )
+    return XRPLMultiProviderAdapter(primary_provider=primary, secondary_provider=secondary)
 
 
 if __name__ == "__main__":
