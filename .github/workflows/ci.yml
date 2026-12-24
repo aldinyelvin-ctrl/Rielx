@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: rielx_ci_password
+          POSTGRES_DB: rielx_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d rielx_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      RIELX_ENV: development
+      RIELX_DEV_DATABASE_URL: postgresql://postgres:rielx_ci_password@127.0.0.1:5432/rielx_ci
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Apply PostgreSQL migrations 001..008 in order
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import psycopg
+
+          migrations = [
+              "001_core003_postgres.sql",
+              "002_enterprise_v1_postgres.sql",
+              "003_phase6_postgres.sql",
+              "004_tenants_api_keys_and_verifications.sql",
+              "005_outbox_and_global_audit.sql",
+              "006_panel_users_and_sessions.sql",
+              "007_replay_cache.sql",
+              "008_secret_encryption_metadata.sql",
+          ]
+          dsn = os.environ["RIELX_DEV_DATABASE_URL"]
+          with psycopg.connect(dsn, autocommit=True) as conn:
+              for name in migrations:
+                  sql = (Path("migrations") / name).read_text(encoding="utf-8")
+                  print(f"Applying {name}...")
+                  conn.execute(sql)
+          PY
+
+      - name: Verify no HMAC secrets or Web Crypto signing in panel_empresarial
+        run: |
+          if grep -RInE 'hmac-secret|computeHmacHeaders|crypto\.subtle' panel_empresarial/; then
+            echo "Forbidden HMAC/WebCrypto reference found in panel_empresarial/"
+            exit 1
+          fi
+
+      - name: Run full test suite against PostgreSQL 16 (expect 0 skipped)
+        run: |
+          OUT=$(pytest tests/ -q)
+          echo "$OUT"
+          if echo "$OUT" | grep -q " skipped"; then
+            echo "Unexpected skipped tests detected with RIELX_DEV_DATABASE_URL active"
+            exit 1
+          fi
